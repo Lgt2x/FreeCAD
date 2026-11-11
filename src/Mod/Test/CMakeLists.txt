@@ -7,6 +7,8 @@ SET(Test_SRCS
     Init.py
     TestBase.py
     TestFreeCADInit.py
+    CTestTests.py
+    TestCTestDiscovery.py
     AutoSaverStress.py
     RunAutoSaverStress.py
     TestDocument.py
