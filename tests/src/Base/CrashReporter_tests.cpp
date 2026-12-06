@@ -573,9 +573,15 @@ TEST_F(CrashReporterTests, FC_REAL_CAPTURE_TEST)  // NOLINT
     // The point of the whole exercise: a real crash has to produce a real stack.
     ASSERT_GT(report.stackFrames.size(), 0U);
 
-    // Every frame must carry a genuine instruction address.
+    // cpptrace can add inline frames during symbolication. These represent logical calls,
+    // not separate stack entries, and can have no instruction address of their own.
+    ASSERT_TRUE(std::ranges::any_of(report.stackFrames, [](const auto& frame) {
+        return !frame.isInline;
+    }));
     for (const auto& frame : report.stackFrames) {
-        EXPECT_NE(frame.rawAddress, 0U);
+        if (!frame.isInline) {
+            EXPECT_NE(frame.rawAddress, 0U);
+        }
     }
 
     // At least one frame must be attributed to a module. Not all of them: an unattributable frame
