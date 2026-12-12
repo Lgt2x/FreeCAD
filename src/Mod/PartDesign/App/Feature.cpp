@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "App/Datums.h"
+#include <App/Application.h>
 #include <App/Document.h>
 #include <App/DocumentObject.h>
 #include <App/ElementNamingUtils.h>

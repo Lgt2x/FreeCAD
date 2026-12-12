@@ -36,6 +36,7 @@
 #include <Standard_Version.hxx>
 
 
+#include <Base/Console.h>
 #include <Base/Exception.h>
 #include <Base/Reader.h>
 #include <Base/Tools.h>

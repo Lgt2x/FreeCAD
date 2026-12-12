@@ -32,6 +32,7 @@
 #include <TopoDS.hxx>
 
 
+#include <Base/Console.h>
 #include <Base/Exception.h>
 #include "FeatureThickness.h"
 

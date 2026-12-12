@@ -32,6 +32,8 @@
 #include <Base/Precision.h>
 #include <Base/Quantity.h>
 #include <Base/Converter.h>
+#include <Base/Console.h>
+
 
 #include <TopoDS_Shape.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
@@ -45,10 +47,8 @@
 #include <math_Jacobi.hxx>
 #include <math_Vector.hxx>
 
-#include <map>
 #include <optional>
 #include <unordered_set>
-#include <string>
 #include <vector>
 #include <cmath>
 #include <QString>
