@@ -19,6 +19,7 @@
  *                                                                            *
  ******************************************************************************/
 
+#include <algorithm>
 #include <unordered_set>
 
 #include "MappedName.h"
@@ -34,6 +35,130 @@ FC_LOG_LEVEL_INIT("MappedName", true, 2);  // NOLINT
 
 namespace Data
 {
+
+const char* MappedName::appendToBuffer(std::string& buffer, int startPosition, int len) const
+{
+    std::size_t offset = buffer.size();
+    int count = this->size();
+    if (startPosition < 0) {
+        startPosition = 0;
+    }
+    else if (startPosition >= count) {
+        return buffer.c_str() + buffer.size();
+    }
+    if (len < 0 || len > count - startPosition) {
+        len = count - startPosition;
+    }
+    buffer.reserve(buffer.size() + len);
+    if (startPosition < this->data.size()) {
+        count = this->data.size() - startPosition;
+        if (len < count) {
+            count = len;
+        }
+        buffer.append(this->data.constData() + startPosition, count);
+        len -= count;
+    }
+    buffer.append(this->postfix.constData(), len);
+    return buffer.c_str() + offset;
+}
+
+int MappedName::find(const char* searchTarget, int startPosition) const
+{
+    if (!searchTarget) {
+        return -1;
+    }
+    if (startPosition < 0) {
+        startPosition = 0;
+    }
+    if (startPosition < this->data.size()) {
+        int res = this->data.indexOf(searchTarget, startPosition);
+        if (res >= 0) {
+            return res;
+        }
+        startPosition = 0;
+    }
+    else {
+        startPosition -= this->data.size();
+    }
+    int res = this->postfix.indexOf(searchTarget, startPosition);
+    if (res < 0) {
+        return res;
+    }
+    return res + this->data.size();
+}
+
+int MappedName::rfind(const char* searchTarget, int startPosition) const
+{
+    if (!searchTarget) {
+        return -1;
+    }
+    if (startPosition < 0 || startPosition >= this->data.size()) {
+        if (startPosition >= data.size()) {
+            startPosition -= data.size();
+        }
+        int res = this->postfix.lastIndexOf(searchTarget, startPosition);
+        if (res >= 0) {
+            return res + this->data.size();
+        }
+        startPosition = -1;
+    }
+    return this->data.lastIndexOf(searchTarget, startPosition);
+}
+
+void MappedNameRef::append(const MappedName& _name, const ElementIDRefs _sids)
+{
+    if (!_name) {
+        return;
+    }
+    if (!this->name) {
+        this->name = _name;
+        this->sids = _sids;
+        compact();
+        return;
+    }
+    std::unique_ptr<MappedNameRef> mappedName(new MappedNameRef(_name, _sids));
+    if (!this->next) {
+        this->next = std::move(mappedName);
+    }
+    else {
+        this->next.swap(mappedName);
+        this->next->next = std::move(mappedName);
+    }
+}
+
+void MappedNameRef::compact()
+{
+    if (sids.size() > 1) {
+        std::sort(sids.begin(), sids.end());
+        sids.erase(std::unique(sids.begin(), sids.end()), sids.end());
+    }
+}
+
+bool MappedNameRef::erase(const MappedName& _name)
+{
+    if (this->name == _name) {
+        this->name.clear();
+        this->sids.clear();
+        if (this->next) {
+            this->name = std::move(this->next->name);
+            this->sids = std::move(this->next->sids);
+            std::unique_ptr<MappedNameRef> tmp;
+            tmp.swap(this->next);
+            this->next = std::move(tmp->next);
+        }
+        return true;
+    }
+
+    for (std::unique_ptr<MappedNameRef>* ptr = &this->next; *ptr; ptr = &(*ptr)->next) {
+        if ((*ptr)->name == _name) {
+            std::unique_ptr<MappedNameRef> tmp;
+            tmp.swap(*ptr);
+            *ptr = std::move(tmp->next);
+            return true;
+        }
+    }
+    return false;
+}
 
 void MappedName::compact() const
 {
