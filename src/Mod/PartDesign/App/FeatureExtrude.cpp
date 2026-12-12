@@ -45,6 +45,7 @@
 #include <App/ObjectIdentifier.h>
 #include <Base/Converter.h>
 #include <Base/ProgramVersion.h>
+#include <Base/Reader.h>
 #include <Base/Tools.h>
 #include <Mod/Part/App/ExtrusionHelper.h>
 #include <Mod/Part/App/Tools.h>

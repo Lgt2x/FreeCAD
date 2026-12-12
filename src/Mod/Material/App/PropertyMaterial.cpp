@@ -25,6 +25,7 @@
 
 
 #include <App/Application.h>
+#include <Base/Reader.h>
 #include <Base/Writer.h>
 #include <Gui/MetaTypes.h>
 

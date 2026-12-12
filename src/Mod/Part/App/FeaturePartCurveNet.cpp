@@ -24,6 +24,7 @@
 
 
 #include <Base/Console.h>
+#include <Base/FileInfo.h>
 
 #include "FeaturePartCurveNet.h"
 

@@ -22,7 +22,6 @@
 #pragma once
 
 #include <App/Property.h>
-#include <Base/Reader.h>
 
 #include "Materials.h"
 

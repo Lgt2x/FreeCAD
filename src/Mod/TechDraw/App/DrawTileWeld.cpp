@@ -30,6 +30,8 @@
 #include <App/Document.h>
 
 #include <App/FeaturePythonPyImp.h>
+#include <Base/FileInfo.h>
+
 #include "DrawTileWeld.h"
 #include "DrawTileWeldPy.h"  // generated from DrawTileWeldPy.xml
 #include "DrawUtil.h"
