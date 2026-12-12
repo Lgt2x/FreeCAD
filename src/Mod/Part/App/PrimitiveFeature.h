@@ -27,6 +27,7 @@
 #include <Mod/Part/PartGlobal.h>
 
 #include "AttachExtension.h"
+#include "PartFeature.h"
 #include "PrismExtension.h"
 
 

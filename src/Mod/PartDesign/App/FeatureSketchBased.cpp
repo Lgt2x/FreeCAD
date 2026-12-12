@@ -66,6 +66,7 @@
 #include <Base/Reader.h>
 #include <Base/Tools.h>
 #include <Mod/Part/App/FaceMakerCheese.h>
+#include <Mod/Part/App/Attacher.h>
 #include <Mod/Part/App/Tools.h>
 
 #include "Body.h"

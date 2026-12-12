@@ -24,6 +24,7 @@
 
 
 #include "Datums.h"
+#include "Attacher.h"
 
 
 using namespace Part;

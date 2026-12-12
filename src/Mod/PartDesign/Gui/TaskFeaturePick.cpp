@@ -52,6 +52,7 @@
 
 #include "ui_TaskFeaturePick.h"
 #include "TaskFeaturePick.h"
+#include <Mod/Part/App/Attacher.h>
 #include "Utils.h"
 
 #include <Gui/ViewParams.h>

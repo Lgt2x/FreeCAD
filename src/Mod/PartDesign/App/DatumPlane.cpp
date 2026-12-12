@@ -29,6 +29,7 @@
 #include <gp_Pnt.hxx>
 
 #include <Mod/Part/App/BaseGeometry.h>
+#include <Mod/Part/App/Attacher.h>
 
 #include "DatumPlane.h"
 

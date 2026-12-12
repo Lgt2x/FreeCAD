@@ -28,10 +28,12 @@
 
 #pragma once
 
+#include <memory>
 #include <optional>
 
 #include <App/DocumentObjectExtension.h>
 #include <App/ExtensionPython.h>
+#include <App/PropertyGeo.h>
 #include <App/PropertyLinks.h>
 #include <App/PropertyStandard.h>
 #include <Base/Exception.h>
@@ -39,8 +41,10 @@
 
 #include <Mod/Part/PartGlobal.h>
 
-#include "Attacher.h"
-
+namespace Attacher
+{
+class AttachEngine;
+}
 
 namespace Part
 {

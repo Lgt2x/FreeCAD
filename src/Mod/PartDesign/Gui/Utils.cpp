@@ -42,6 +42,7 @@
 #include <Mod/Sketcher/App/SketchObject.h>
 
 #include "Utils.h"
+#include <Mod/Part/App/Attacher.h>
 #include "DlgActiveBody.h"
 #include "ReferenceSelection.h"
 #include "WorkflowManager.h"

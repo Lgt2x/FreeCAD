@@ -41,6 +41,7 @@
 
 #include "AttachExtension.h"
 #include "AttachExtensionPy.h"
+#include "Attacher.h"
 
 
 using namespace Part;

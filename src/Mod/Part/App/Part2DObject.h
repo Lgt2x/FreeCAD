@@ -30,6 +30,7 @@
 #include <Mod/Part/PartGlobal.h>
 
 #include "AttachExtension.h"
+#include "PartFeature.h"
 
 
 class TopoDS_Face;

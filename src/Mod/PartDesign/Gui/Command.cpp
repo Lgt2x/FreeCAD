@@ -62,6 +62,7 @@
 #include <Mod/PartDesign/App/PartDesignParameter.h>
 
 #include "DlgActiveBody.h"
+#include <Mod/Part/App/Attacher.h>
 #include "ReferenceSelection.h"
 #include "SketchWorkflow.h"
 #include "TaskFeaturePick.h"

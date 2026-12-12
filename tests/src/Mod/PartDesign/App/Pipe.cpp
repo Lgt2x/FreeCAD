@@ -10,6 +10,7 @@
 #include "Mod/PartDesign/App/FeaturePipe.h"
 #include "Mod/Sketcher/App/SketchObject.h"
 #include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 
 // NOLINTBEGIN(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers)
 

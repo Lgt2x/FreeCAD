@@ -31,6 +31,7 @@
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 #include <BRepPrim_Cylinder.hxx>
 #include <BRepPrim_Wedge.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>

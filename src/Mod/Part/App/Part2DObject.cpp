@@ -44,6 +44,7 @@
 #include <Base/Reader.h>
 
 #include "Part2DObject.h"
+#include "Attacher.h"
 #include "Part2DObjectPy.h"
 #include "Geometry.h"
 #include "BaseGeometry.h"
