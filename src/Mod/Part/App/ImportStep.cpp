@@ -44,6 +44,7 @@
 
 #include <App/Document.h>
 #include <Base/Console.h>
+#include <Base/FileException.h>
 
 #include "ImportStep.h"
 #include "encodeFilename.h"

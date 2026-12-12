@@ -23,6 +23,7 @@
 #include <utility>
 
 #include <Base/Exception.h>
+#include <Base/FileException.h>
 #include <Base/FileInfo.h>
 #include <Base/Stream.h>
 #include <Base/Writer.h>

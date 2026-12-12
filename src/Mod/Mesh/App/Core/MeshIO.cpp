@@ -53,6 +53,7 @@
 #include <Base/Builder3D.h>
 #include <Base/Console.h>
 #include <Base/Exception.h>
+#include <Base/FileException.h>
 #include <Base/FileInfo.h>
 #include <Base/Placement.h>
 #include <Base/Reader.h>

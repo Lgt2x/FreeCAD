@@ -54,6 +54,7 @@
 #include "ParameterSchema.h"
 #include "Console.h"
 #include "Exception.h"
+#include "FileException.h"
 #include "FileInfo.h"
 #include "FileLock.h"
 #include "Tools.h"

@@ -28,8 +28,9 @@
 
 
 #include "WriterIges.h"
-#include <Base/Exception.h>
 #include <App/Application.h>
+#include <Base/Exception.h>
+#include <Base/FileException.h>
 #include <Mod/Part/App/encodeFilename.h>
 #include <Mod/Part/App/Interface.h>
 

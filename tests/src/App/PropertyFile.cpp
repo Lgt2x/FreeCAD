@@ -8,6 +8,7 @@
 #include <string>
 
 #include <Base/Exception.h>
+#include <Base/FileException.h>
 #include <Base/Reader.h>
 
 #include <App/Application.h>

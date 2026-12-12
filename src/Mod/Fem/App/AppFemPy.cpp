@@ -30,6 +30,7 @@
 #include <App/Document.h>
 #include <App/DocumentObject.h>
 #include <App/DocumentObjectPy.h>
+#include <Base/FileInfo.h>
 #include <Base/Interpreter.h>
 #include <Base/PlacementPy.h>
 #include <Mod/Part/App/OCCError.h>

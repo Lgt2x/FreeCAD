@@ -24,6 +24,8 @@
 
 #include <QMessageBox>
 
+#include <Base/FileInfo.h>
+
 #include "Dialogs/DlgPreferencePackManagementImp.h"
 #include "ui_DlgPreferencePackManagement.h"
 #include "Application.h"

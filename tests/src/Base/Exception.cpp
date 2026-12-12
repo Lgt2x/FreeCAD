@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <Base/Exception.h>
+#include <Base/FileException.h>
 
 TEST(FileException, TestWhatCombinesUntranslatedMessageAndPath)
 {

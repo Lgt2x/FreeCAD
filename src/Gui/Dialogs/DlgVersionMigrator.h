@@ -25,6 +25,7 @@
 
 #include <FCGlobal.h>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <QDialog>
 #include <QStringList>

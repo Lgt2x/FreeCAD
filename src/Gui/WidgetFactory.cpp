@@ -38,6 +38,7 @@
 #include <App/Application.h>
 #include <Base/Console.h>
 #include <Base/Exception.h>
+#include <Base/FileException.h>
 #include <Base/Interpreter.h>
 
 #include "WidgetFactory.h"

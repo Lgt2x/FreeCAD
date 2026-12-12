@@ -28,6 +28,7 @@
 
 #include "WriterGltf.h"
 #include <Base/Exception.h>
+#include <Base/FileException.h>
 #include <Mod/Part/App/encodeFilename.h>
 
 using namespace Import;

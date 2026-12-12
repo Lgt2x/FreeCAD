@@ -71,6 +71,7 @@
 #include <App/Document.h>
 #include <App/DocumentObject.h>
 #include <Base/Console.h>
+#include <Base/FileException.h>
 #include <Base/FileInfo.h>
 #include <Base/TimeInfo.h>
 #include <Base/Type.h>

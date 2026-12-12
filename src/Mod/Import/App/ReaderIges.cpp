@@ -32,8 +32,9 @@
 
 
 #include "ReaderIges.h"
-#include <Base/Exception.h>
 #include <App/Application.h>
+#include <Base/Exception.h>
+#include <Base/FileException.h>
 #include <Mod/Part/App/encodeFilename.h>
 
 using namespace Import;

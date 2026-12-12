@@ -46,6 +46,7 @@
 #include <vtkInformationVector.h>
 
 #include <Base/Console.h>
+#include <Base/FileException.h>
 #include <Base/Reader.h>
 
 #include "FemMesh.h"

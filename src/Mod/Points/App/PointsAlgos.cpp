@@ -38,6 +38,7 @@
 #include <Base/Console.h>
 #include <Base/Converter.h>
 #include <Base/Exception.h>
+#include <Base/FileException.h>
 #include <Base/FileInfo.h>
 #include <Base/Sequencer.h>
 #include <Base/Stream.h>

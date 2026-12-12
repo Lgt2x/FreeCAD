@@ -28,6 +28,7 @@
 #include <src/TempDirectory.h>
 
 #include <App/BackupPolicy.h>
+#include <Base/FileException.h>
 
 #include <filesystem>
 #include <array>

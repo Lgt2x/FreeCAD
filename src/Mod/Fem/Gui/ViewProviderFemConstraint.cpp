@@ -36,6 +36,7 @@
 
 
 #include "App/Application.h"
+#include "Base/FileInfo.h"
 #include "Gui/Command.h"
 #include "Gui/Control.h"
 #include "Gui/Document.h"

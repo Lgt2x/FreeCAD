@@ -48,6 +48,7 @@
 #include "../MainWindow.h"
 #include <App/Application.h>
 #include <App/ApplicationDirectories.h>
+#include <Base/FileInfo.h>
 
 #include "QTextBrowser"
 

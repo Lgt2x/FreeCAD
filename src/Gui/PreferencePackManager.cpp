@@ -32,9 +32,10 @@
 
 #include "PreferencePackManager.h"
 #include "App/Metadata.h"
-#include "Base/Parameter.h"
-#include "Base/Interpreter.h"
 #include "Base/Console.h"
+#include "Base/FileInfo.h"
+#include "Base/Interpreter.h"
+#include "Base/Parameter.h"
 #include "DockWindowManager.h"
 #include "ToolBarManager.h"
 

@@ -54,9 +54,10 @@
 #include <QOffscreenSurface>
 
 #include <App/Application.h>
-#include <Base/FileInfo.h>
-#include <Base/Exception.h>
 #include <Base/Console.h>
+#include <Base/Exception.h>
+#include <Base/FileException.h>
+#include <Base/FileInfo.h>
 #include <Base/Interpreter.h>
 
 #include "SoFCOffscreenRenderer.h"

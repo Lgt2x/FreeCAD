@@ -34,7 +34,7 @@
 
 #include "Builder3D.h"
 #include "Console.h"
-#include "Exception.h"
+#include "FileException.h"
 #include "FileInfo.h"
 #include "Stream.h"
 

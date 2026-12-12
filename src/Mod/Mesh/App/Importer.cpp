@@ -24,6 +24,7 @@
 
 
 #include <App/Document.h>
+#include <Base/FileInfo.h>
 
 #include "Importer.h"
 #include "MeshFeature.h"

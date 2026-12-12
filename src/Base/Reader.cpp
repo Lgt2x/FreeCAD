@@ -37,6 +37,7 @@
 #include "Base64Filter.h"
 #include "Console.h"
 #include "Exception.h"
+#include "FileException.h"
 #include "InputSource.h"
 #include "Persistence.h"
 #include "Sequencer.h"

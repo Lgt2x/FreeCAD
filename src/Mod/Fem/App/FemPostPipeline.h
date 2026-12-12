@@ -41,6 +41,11 @@
 #include <vtkSmartPointer.h>
 
 
+namespace Base
+{
+class FileInfo;
+}
+
 namespace Fem
 {
 

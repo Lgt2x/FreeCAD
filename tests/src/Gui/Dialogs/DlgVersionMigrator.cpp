@@ -26,6 +26,7 @@
 #include <iostream>
 
 #include <App/Application.h>
+#include <Base/FileInfo.h>
 
 #include "Gui/Dialogs/DlgVersionMigrator.h"
 

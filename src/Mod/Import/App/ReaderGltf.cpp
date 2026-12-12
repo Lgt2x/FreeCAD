@@ -37,6 +37,7 @@
 #include "ReaderGltf.h"
 #include "Tools.h"
 #include <Base/Exception.h>
+#include <Base/FileException.h>
 #include <Mod/Part/App/TopoShape.h>
 #include <Mod/Part/App/Tools.h>
 

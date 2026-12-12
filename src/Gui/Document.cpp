@@ -48,6 +48,7 @@
 #include <App/ElementNamingUtils.h>
 #include <Base/Console.h>
 #include <Base/Exception.h>
+#include <Base/FileException.h>
 #include <Base/Matrix.h>
 #include <Base/Reader.h>
 #include <Base/Writer.h>

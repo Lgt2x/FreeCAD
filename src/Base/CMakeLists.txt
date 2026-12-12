@@ -323,6 +323,7 @@ SET(FreeCADBase_HPP_SRCS
     Exception.h
     ExceptionFactory.h
     Factory.h
+    FileException.h
     FileInfo.h
     FileLock.h
     GeometryPyCXX.h

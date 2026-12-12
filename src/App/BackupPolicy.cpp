@@ -26,6 +26,7 @@
 #include <Base/TimeInfo.h>
 #include <Base/Console.h>
 #include <Base/Exception.h>
+#include <Base/FileException.h>
 #include <Base/FileInfo.h>
 #include <Base/Interpreter.h>
 #include <Base/Tools.h>

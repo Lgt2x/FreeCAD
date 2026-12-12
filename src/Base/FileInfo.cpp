@@ -37,8 +37,9 @@
 # include <unistd.h>
 #endif
 
-#include "FileInfo.h"
 #include "Exception.h"
+#include "FileException.h"
+#include "FileInfo.h"
 #include "TimeInfo.h"
 #include "Tools.h"
 

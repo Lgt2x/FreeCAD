@@ -23,6 +23,7 @@
 #include "Format.h"
 #include "FaultCodes.h"
 
+#include <Base/FileException.h>
 #include <Base/Version.h>
 
 #include <algorithm>

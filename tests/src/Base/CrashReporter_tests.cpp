@@ -5,9 +5,10 @@
 #include <gtest/gtest.h>
 
 #include <Base/CrashReporter/FaultCodes.h>
+#include <Base/CrashReporter/Manager.h>
 #include <Base/CrashReporter/Reader.h>
 #include <Base/CrashReporter/Writer.h>
-#include <Base/CrashReporter/Manager.h>
+#include <Base/FileException.h>
 #include <Base/Version.h>
 #include <src/TempDirectory.h>
 

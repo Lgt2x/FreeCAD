@@ -23,6 +23,7 @@
 
 
 #include <Base/Exception.h>
+#include <Base/FileException.h>
 #include <Base/FileInfo.h>
 
 #include <Interface_Static.hxx>

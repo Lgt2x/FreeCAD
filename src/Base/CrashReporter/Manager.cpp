@@ -23,6 +23,7 @@
 #include "Reader.h"
 #include "Base/Console.h"
 
+#include <Base/FileException.h>
 #include <Base/FileInfo.h>
 
 #include <algorithm>

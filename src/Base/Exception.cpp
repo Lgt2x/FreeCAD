@@ -28,6 +28,7 @@
 #include <FCConfig.h>
 
 #include "Console.h"
+#include "FileException.h"
 #include "PyObjectBase.h"
 #include "Translation.h"
 

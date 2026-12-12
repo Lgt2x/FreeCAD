@@ -40,8 +40,9 @@
 #include <XSControl_WorkSession.hxx>
 
 
-#include <Base/Console.h>
 #include <App/Document.h>
+#include <Base/Console.h>
+#include <Base/FileException.h>
 #include <Base/Sequencer.h>
 
 #include "ImportIges.h"

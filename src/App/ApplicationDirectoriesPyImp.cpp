@@ -24,6 +24,8 @@
 #include <string>
 #include <vector>
 
+#include <Base/FileInfo.h>
+
 
 #include "Application.h"
 
