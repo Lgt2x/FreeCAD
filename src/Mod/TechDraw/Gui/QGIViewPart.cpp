@@ -1480,7 +1480,7 @@ bool QGIViewPart::showCenterMarksExporting() const
     auto dvp{static_cast<TechDraw::DrawViewPart*>(getViewObject())};
     auto vp{static_cast<ViewProviderViewPart*>(getViewProvider(dvp))};
 
-    return vp->ArcCenterMarks.getValue() || Preferences::printCenterMarks();
+    return vp->ArcCenterMarks.getValue() && Preferences::printCenterMarks();
 }
 
 bool QGIViewPart::showCenterMarksScreen() const
@@ -1488,7 +1488,7 @@ bool QGIViewPart::showCenterMarksScreen() const
     auto dvp{static_cast<TechDraw::DrawViewPart*>(getViewObject())};
     auto vp{static_cast<ViewProviderViewPart*>(getViewProvider(dvp))};
 
-    return borderIsVisible() && vp->ArcCenterMarks.getValue();
+    return vp->ArcCenterMarks.getValue();
 }
 
 void QGIViewPart::setMovableFlag()
