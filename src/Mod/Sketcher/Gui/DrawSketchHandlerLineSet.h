@@ -22,6 +22,7 @@
 #pragma once
 
 #include <algorithm>
+#include <optional>
 #include <sstream>
 #include <QApplication>
 
@@ -1057,6 +1058,19 @@ private:
     {
         if (state() == SelectMode::SeekFirst) {
             points.push_back(prevCursorPos);
+            initialReference.reset();
+            auto* obj = sketchgui->getSketchObject();
+            for (const auto& ac : sugConstraints[0]) {
+                if (ac.Type != Sketcher::Coincident
+                    || (ac.PosId != PointPos::start && ac.PosId != PointPos::end)) {
+                    continue;
+                }
+                const auto* geom = obj->getGeometry(ac.GeoId);
+                if (geom && (isLineSegment(*geom) || isArcOfCircle(*geom))) {
+                    initialReference = GeoElementId(ac.GeoId, ac.PosId);
+                    break;
+                }
+            }
         }
         if (state() == SelectMode::SeekSecond) {
             // We create the geometry first.
@@ -1084,16 +1098,20 @@ private:
 
             if (geoEltIds.size() == 1) {  // first line
                 auto& ac0 = sugConstraints[0];
-                generateAutoConstraintsOnElement(ac0, geoId, PointPos::start);
+                generateAutoConstraintsOnElement(
+                    ac0, geoId, pos == PointPos::end ? PointPos::start : PointPos::end
+                );
             }
             else {
                 // check if coincident with first point
+                const auto firstPointPos = geoEltIds[0].Pos == PointPos::end ? PointPos::start
+                                                                           : PointPos::end;
                 for (auto& ac : sugConstraints[1]) {
                     if (ac.Type != Sketcher::Coincident && ac.Type != Sketcher::Tangent) {
                         continue;
                     }
 
-                    if (ac.GeoId == geoEltIds[0].GeoId && ac.PosId == Sketcher::PointPos::start) {
+                    if (ac.GeoId == geoEltIds[0].GeoId && ac.PosId == firstPointPos) {
                         isClosed = true;
                         continue;
                     }
@@ -1103,7 +1121,7 @@ private:
                         = sketchgui->getSketchObject()->getAllCoincidentPoints(ac.GeoId, ac.PosId);
 
                     auto it = coincidents.find(geoEltIds[0].GeoId);
-                    if (it != coincidents.end() && it->second == Sketcher::PointPos::start) {
+                    if (it != coincidents.end() && it->second == firstPointPos) {
                         isClosed = true;
                     }
                 }
@@ -1199,14 +1217,23 @@ private:
 
     Base::Vector2d getPreviousDirection()
     {
-        if (points.size() <= 1) {
+        if (geoEltIds.empty() && !initialReference) {
             return Base::Vector2d(1., 0.);
         }
 
-        int geoId = geoEltIds.back().GeoId;
+        const auto& previous = geoEltIds.empty() ? *initialReference : geoEltIds.back();
+        int geoId = previous.GeoId;
 
         auto* geom = sketchgui->getSketchObject()->getGeometry(geoId);
         if (!geom || !isArcOfCircle(*geom)) {
+            if (geoEltIds.empty()) {
+                auto* obj = sketchgui->getSketchObject();
+                const auto opposite = previous.Pos == PointPos::start ? PointPos::end
+                                                                      : PointPos::start;
+                return toVector2d(
+                    obj->getPoint(geoId, opposite) - obj->getPoint(geoId, previous.Pos)
+                ).Normalize();
+            }
             return (points[points.size() - 2] - points[points.size() - 1]).Normalize();
         }
 
@@ -1216,7 +1243,7 @@ private:
         Base::Vector2d center = toVector2d(obj->getPoint(geoId, PointPos::mid));
 
         Base::Vector2d dir;
-        if (geoEltIds.back().Pos == PointPos::end) {
+        if (previous.Pos == PointPos::end) {
             dir = end - center;
             dir = Base::Vector2d(dir.y, -dir.x);
         }
@@ -1290,6 +1317,7 @@ private:
         openCommand(QT_TRANSLATE_NOOP("Command", "Add sketch polyline"));
 
         geoEltIds.clear();
+        initialReference.reset();
         points.clear();
         polySteps.clear();
 
@@ -1439,6 +1467,8 @@ private:
 
     std::vector<Base::Vector2d> points;
     std::vector<GeoElementId> geoEltIds;
+    // Direction reference only: this existing geometry must never be undone with the polyline.
+    std::optional<GeoElementId> initialReference;
     std::vector<PolylineStep> polySteps;
     bool resetSeekSecond;
     bool resetEdge;
@@ -1681,38 +1711,51 @@ private:
             }
         }
 
-        if (!onlyeditoutline && !geoEltIds.empty()) {
+        if (!onlyeditoutline
+            && (!geoEltIds.empty()
+                || (initialReference && constructionMethod() == ConstructionMethod::Arc))) {
             // Add constraints.
-            int geoId = geoEltIds.back().GeoId;
+            const auto& previous = geoEltIds.empty() ? *initialReference : geoEltIds.back();
+            int geoId = previous.GeoId;
             int geoId2 = getHighestCurveIndex() + 1;
 
             if (constructionMethod() == ConstructionMethod::Line) {
                 auto& ac1 = sugConstraints[1];
                 auto newEnd = std::remove_if(ac1.begin(), ac1.end(), [&](const AutoConstraint& c) {
-                    return (c.Type == Tangent && c.GeoId == geoId && c.PosId == geoEltIds.back().Pos);
+                    return (c.Type == Tangent && c.GeoId == geoId && c.PosId == previous.Pos);
                 });
                 bool erased = (newEnd != ac1.end());  // Check if anything was removed
                 ac1.erase(newEnd, ac1.end());
 
                 if (erased) {
-                    addToShapeConstraints(Sketcher::Tangent, geoId, geoEltIds.back().Pos, geoId2, posId);
+                    addToShapeConstraints(Sketcher::Tangent, geoId, previous.Pos, geoId2, posId);
                 }
                 else {
-                    addToShapeConstraints(Sketcher::Coincident, geoId, geoEltIds.back().Pos, geoId2, posId);
+                    addToShapeConstraints(Sketcher::Coincident, geoId, previous.Pos, geoId2, posId);
                 }
             }
             else {
                 double roundedByPi = std::round(angleToPrevious / (pi)) * pi;
                 double roundedByHalfPi = std::round(angleToPrevious / (pi * 0.5)) * (pi * 0.5);
 
+                if (geoEltIds.empty()
+                    && (fabs(angleToPrevious - roundedByPi) < Precision::Confusion()
+                        || fabs(angleToPrevious - roundedByHalfPi) < Precision::Confusion())) {
+                    // Point-to-point tangent/perpendicular already includes coincidence.
+                    std::erase_if(sugConstraints[0], [&](const AutoConstraint& ac) {
+                        return ac.Type == Sketcher::Coincident && ac.GeoId == previous.GeoId
+                            && ac.PosId == previous.Pos;
+                    });
+                }
+
                 if (fabs(angleToPrevious - roundedByPi) < Precision::Confusion()) {
-                    addToShapeConstraints(Sketcher::Tangent, geoId, geoEltIds.back().Pos, geoId2, posId);
+                    addToShapeConstraints(Sketcher::Tangent, geoId, previous.Pos, geoId2, posId);
                 }
                 else if (fabs(angleToPrevious - roundedByHalfPi) < Precision::Confusion()) {
                     addToShapeConstraints(
                         Sketcher::Perpendicular,
                         geoId,
-                        geoEltIds.back().Pos,
+                        previous.Pos,
                         geoId2,
                         posId
                     );
@@ -2096,14 +2139,22 @@ void DSHPolyLineController::computeNextDrawSketchHandlerMode()
 template<>
 void DSHPolyLineController::doConstructionMethodChanged()
 {
-    // First segment cannot be an arc (yet?). So if user changed the mode, we roll that back.
+    // An initial arc needs a direction reference from an existing endpoint.
     if (handler->constructionMethod() == ConstructionMethod::Arc) {
-        if (handler->geoEltIds.empty()) {
+        if (handler->geoEltIds.empty() && !handler->initialReference) {
             handler->setConstructionMethod(ConstructionMethod::Line);
             return;
         }
 
         handler->resetEdge = true;
+    }
+    if (handler->geoEltIds.empty()) {
+        if (handler->constructionMethod() == ConstructionMethod::Arc) {
+            handler->calculatePreviousDirectionAngle();
+        }
+        else {
+            handler->previousDirectionAngle = 0.0;
+        }
     }
 
     // Since line has 4 OVP but arc has 5, and because we are not resetting the whole tool,
@@ -2131,6 +2182,9 @@ void DSHPolyLineController::addStepConstraints()
     int lastCurve = handler->getHighestCurveIndex();
 
     if (handler->geoEltIds.size() == 1) {
+        const GeoElementId firstPoint(
+            lastCurve, handler->pos == PointPos::end ? PointPos::start : PointPos::end
+        );
         auto x0 = onViewParameters[OnViewParameter::First]->getValue();
         auto y0 = onViewParameters[OnViewParameter::Second]->getValue();
 
@@ -2138,15 +2192,15 @@ void DSHPolyLineController::addStepConstraints()
         auto y0set = onViewParameters[OnViewParameter::Second]->isSet;
 
         auto constraintToOrigin = [&]() {
-            ConstraintToAttachment(GeoElementId(lastCurve, PointPos::start), GeoElementId::RtPnt, x0, obj);
+            ConstraintToAttachment(firstPoint, GeoElementId::RtPnt, x0, obj);
         };
 
         auto constraintx0 = [&]() {
-            ConstraintToAttachment(GeoElementId(lastCurve, PointPos::start), GeoElementId::VAxis, x0, obj);
+            ConstraintToAttachment(firstPoint, GeoElementId::VAxis, x0, obj);
         };
 
         auto constrainty0 = [&]() {
-            ConstraintToAttachment(GeoElementId(lastCurve, PointPos::start), GeoElementId::HAxis, y0, obj);
+            ConstraintToAttachment(firstPoint, GeoElementId::HAxis, y0, obj);
         };
 
         if (x0set && y0set && x0 == 0. && y0 == 0.) {
