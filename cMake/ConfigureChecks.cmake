@@ -20,12 +20,6 @@ check_include_file_cxx(ios HAVE_IOS)
 check_include_file_cxx(iostream HAVE_IOSTREAM)
 check_include_file_cxx(iomanip HAVE_IOMANIP)
 
-include(TestForANSIStreamHeaders)
-IF(NOT CMAKE_NO_ANSI_STREAM_HEADERS)
-	SET(HAVE_STD_IOSTREAM 1)
-	SET(USE_STD_IOSTREAM 1)
-ENDIF(NOT CMAKE_NO_ANSI_STREAM_HEADERS)
-
 include(TestForSTDNamespace)
 IF(NOT CMAKE_NO_ANSI_STRING_STREAM)
 	SET(HAVE_NAMESPACES 1)

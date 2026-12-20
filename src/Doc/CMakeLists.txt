@@ -45,7 +45,6 @@ if(DOXYGEN_FOUND)
 
     # Parse macro definitions before the sources that use them.
     SET(DOXYGEN_SOURCE_DIR ${third_party_dir}/PyCXX/CXX
-                           ${third_party_dir}/zipios++
                            ${third_party_dir}
                            ${CMAKE_SOURCE_DIR}/src/Build
                            ${CMAKE_SOURCE_DIR}/src/Base

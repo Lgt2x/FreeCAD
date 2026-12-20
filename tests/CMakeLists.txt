@@ -65,7 +65,6 @@ endfunction()
 set(TestExecutables
     App_tests_run
     Base_tests_run
-    Zipios_tests_run
 )
 
 # NOTE: The following tests don't yet run on Windows because they can't find the *.pyd files needed by each FreeCAD

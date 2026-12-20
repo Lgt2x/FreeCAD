@@ -11,10 +11,12 @@
 #include <Mod/Mesh/App/Mesh.h>
 #include <Mod/Mesh/App/Core/IO/Reader3MF.h>
 #include <Base/ZipArchive.h>
+#include <Base/Stream.h>
 #include <src/TempDirectory.h>
 #include <src/ZipFixture.h>
 #include <QXmlStreamReader>
 #include <sstream>
+#include <zlib.h>
 
 class MeshArchiveExporterTest: public ::testing::Test
 {
@@ -133,6 +135,43 @@ TEST_F(MeshArchiveExporterTest, CompressedAmfContainsCompleteModel)
     EXPECT_FALSE(xml.hasError());
     EXPECT_EQ(vertices, 3);
     EXPECT_EQ(triangles, 1);
+}
+
+TEST_F(MeshArchiveExporterTest, CompressedVrmlAndX3dMatchPlainExports)
+{
+    const auto mesh = triangle();
+    MeshCore::MeshOutput writer(mesh.getKernel());
+    for (const auto format : {MeshCore::MeshIO::WRZ, MeshCore::MeshIO::X3DZ}) {
+        const auto path = directory.string()
+            + (format == MeshCore::MeshIO::WRZ ? "/mesh.wrz" : "/mesh.x3dz");
+        std::ostringstream plain;
+        if (format == MeshCore::MeshIO::WRZ) {
+            ASSERT_TRUE(writer.SaveVRML(plain));
+        }
+        else {
+            ASSERT_TRUE(writer.SaveX3D(plain));
+        }
+        ASSERT_TRUE(writer.SaveAny(path.c_str(), format));
+        Base::ifstream input {Base::FileInfo(path), std::ios::in | std::ios::binary};
+        const std::string bytes(std::istreambuf_iterator<char>(input), {});
+        const auto expected = plain.str();
+        ASSERT_FALSE(expected.empty());
+        std::string decoded(expected.size() + 1, '\0');
+        z_stream stream {};
+        ASSERT_EQ(inflateInit2(&stream, MAX_WBITS + 16), Z_OK);
+        stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(bytes.data()));
+        stream.avail_in = static_cast<uInt>(bytes.size());
+        stream.next_out = reinterpret_cast<Bytef*>(decoded.data());
+        stream.avail_out = static_cast<uInt>(decoded.size());
+        const auto result = inflate(&stream, Z_FINISH);
+        const auto size = stream.total_out;
+        const auto remaining = stream.avail_in;
+        inflateEnd(&stream);
+        ASSERT_EQ(result, Z_STREAM_END);  // Includes validation of the GZIP CRC/size trailer.
+        EXPECT_EQ(remaining, 0);
+        decoded.resize(size);
+        EXPECT_EQ(decoded, expected);
+    }
 }
 
 class ExporterTest: public ::testing::Test

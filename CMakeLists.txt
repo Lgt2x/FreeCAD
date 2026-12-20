@@ -85,7 +85,6 @@ SetupJSON()
 SetupKDTree()
 SetupSanitizers()
 SetupYamlCpp()
-SetupZipIos()
 find_package(LibArchive REQUIRED)
 SetupClipper2()
 

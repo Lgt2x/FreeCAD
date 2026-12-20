@@ -14,6 +14,7 @@ add_executable(Base_tests_run
         Exception.cpp
         FileLock.cpp
         FileInfo.cpp
+        GzipOutputStream.cpp
         InputSource.cpp
         Handle.cpp
         Interpreter.cpp
