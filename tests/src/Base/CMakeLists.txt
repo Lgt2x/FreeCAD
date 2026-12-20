@@ -51,6 +51,7 @@ add_executable(Base_tests_run
         Writer.cpp
         XMLParser.cpp
         XMLTools.cpp
+        ZipArchive.cpp
 )
 
 setup_qt_test(InventorBuilder)

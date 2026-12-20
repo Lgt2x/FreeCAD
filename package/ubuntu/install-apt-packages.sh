@@ -67,6 +67,7 @@ packages=(
   libxerces-c-dev
   libyaml-cpp-dev
   libzipios++-dev
+  libarchive-dev
   netgen
   netgen-headers
   ninja-build

@@ -298,6 +298,7 @@ SET(FreeCADBase_CPP_SRCS
     Writer.cpp
     XMLTools.cpp
     XMLParser.cpp
+    ZipArchive.cpp
     ZipHeader.cpp
 )
 
@@ -375,6 +376,7 @@ SET(FreeCADBase_HPP_SRCS
     Writer.h
     XMLTools.h
     XMLParser.h
+    ZipArchive.h
     ZipHeader.h
 )
 
@@ -427,7 +429,7 @@ if(FREECAD_USE_PCH)
 endif(FREECAD_USE_PCH)
 
 target_sources(FreeCADBase PRIVATE ${FreeCADBase_SRCS})
-target_link_libraries(FreeCADBase ${FreeCADBase_LIBS})
+target_link_libraries(FreeCADBase PUBLIC ${FreeCADBase_LIBS} PRIVATE LibArchive::LibArchive Qt6::Core)
 
 if (MSVC)
     target_compile_definitions(FreeCADBase PRIVATE WIN32_LEAN_AND_MEAN)

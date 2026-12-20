@@ -86,6 +86,7 @@ SetupKDTree()
 SetupSanitizers()
 SetupYamlCpp()
 SetupZipIos()
+find_package(LibArchive REQUIRED)
 SetupClipper2()
 
 find_package(Qt6 REQUIRED COMPONENTS Core)
