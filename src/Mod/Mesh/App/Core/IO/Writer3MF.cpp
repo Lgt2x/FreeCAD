@@ -37,17 +37,15 @@
 using namespace MeshCore;
 
 Writer3MF::Writer3MF(std::ostream& str)
-    : zip(str)
+    : zip(str, Base::ZipArchive::Mode::Create)
 {
-    zip.putNextEntry("3D/3dmodel.model");
-    Initialize(zip);
+    Initialize(zip.beginEntry("3D/3dmodel.model"));
 }
 
 Writer3MF::Writer3MF(const std::string& filename)
-    : zip(filename)
+    : zip(filename, Base::ZipArchive::Mode::Create)
 {
-    zip.putNextEntry("3D/3dmodel.model");
-    Initialize(zip);
+    Initialize(zip.beginEntry("3D/3dmodel.model"));
 }
 
 void Writer3MF::SetForceModel(bool model)
@@ -79,7 +77,7 @@ bool Writer3MF::AddMesh(const MeshKernel& mesh, const Base::Matrix4D& mat, const
 {
     int id = ++objectIndex;
     SaveBuildItem(id, mat);
-    return SaveObject(zip, id, mesh, name);
+    return SaveObject(zip.entryStream(), id, mesh, name);
 }
 
 void Writer3MF::AddResource(const Resource3MF& res)
@@ -89,26 +87,25 @@ void Writer3MF::AddResource(const Resource3MF& res)
 
 bool Writer3MF::Save()
 {
-    Finish(zip);
-    zip.closeEntry();
+    Finish(zip.entryStream());
+    zip.endEntry();
 
-    zip.putNextEntry("_rels/.rels");
-    if (!SaveRels(zip)) {
+    zip.beginEntry("_rels/.rels");
+    if (!SaveRels(zip.entryStream())) {
         return false;
     }
-    zip.closeEntry();
+    zip.endEntry();
 
-    zip.putNextEntry("[Content_Types].xml");
-    if (!SaveContent(zip)) {
+    zip.beginEntry("[Content_Types].xml");
+    if (!SaveContent(zip.entryStream())) {
         return false;
     }
-    zip.closeEntry();
+    zip.endEntry();
     for (const auto& it : resources) {
-        zip.putNextEntry(it.fileNameInZip);
-        zip.write(it.fileContent.data(), static_cast<std::streamsize>(it.fileContent.size()));
-        zip.closeEntry();
+        zip.addEntry(it.fileNameInZip, it.fileContent);
     }
 
+    zip.close();
     return true;
 }
 

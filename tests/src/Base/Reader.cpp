@@ -12,6 +12,8 @@
 #include "Base/Exception.h"
 #include "Base/Persistence.h"
 #include "Base/Reader.h"
+#include "Base/ZipArchive.h"
+#include <sstream>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -95,6 +97,59 @@ protected:
     void TearDown() override
     {}
 };
+
+TEST_F(ReaderTest, ReadsRegisteredArchiveFilesAndContinuesAfterFailure)
+{
+    class EmbeddedFile: public Base::Persistence
+    {
+    public:
+        unsigned int getMemSize() const override
+        {
+            return 0;
+        }
+        void Save(Base::Writer&) const override
+        {}
+        void Restore(Base::XMLReader&) override
+        {}
+        void RestoreDocFile(Base::Reader& reader) override
+        {
+            if (reader.getFileName() == "bad") {
+                throw Base::FileException("Invalid embedded data");
+            }
+            std::ostringstream content;
+            content << reader.rdbuf();
+            restored.emplace_back(reader.getFileName(), content.str());
+        }
+        std::vector<std::pair<std::string, std::string>> restored;
+    } object;
+
+    std::ostringstream bytes;
+    {
+        Base::ZipArchive archive(bytes, Base::ZipArchive::Mode::Create);
+        archive.addEntry("ignored", "ignored");
+        archive.addEntry("second", "two");
+        archive.addEntry("bad", "bad data");
+        archive.addEntry("first", "one");
+        archive.close();
+    }
+    ReaderXML xml;
+    xml.givenDataAsXMLStream("<data/>");
+    auto* reader = xml.Reader();
+    reader->addFile("missing", &object);
+    reader->addFile("first", &object);
+    reader->addFile("bad", &object);
+    reader->addFile("second", &object);
+    std::istringstream input(bytes.str());
+    Base::ZipArchive archive(input);
+    reader->readFiles(archive);
+    const std::vector<std::pair<std::string, std::string>> expected {
+        {"first", "one"},
+        {"second", "two"}
+    };
+    EXPECT_EQ(object.restored, expected);
+    EXPECT_TRUE(reader->hasReadFailed("bad"));
+    EXPECT_FALSE(reader->hasReadFailed("missing"));
+}
 
 TEST_F(ReaderTest, beginCharStreamNormal)
 {

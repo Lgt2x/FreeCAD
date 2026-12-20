@@ -42,9 +42,9 @@ class DOMNamedNodeMap;
 class XercesDOMParser;
 }  // namespace XERCES_CPP_NAMESPACE
 
-namespace zipios
+namespace Base
 {
-class FileCollection;
+class ZipArchive;
 }
 
 namespace MeshCore
@@ -134,7 +134,7 @@ private:
         int objectId = -1;
     };
     std::vector<MeshKernelAndTransform> meshes;
-    std::unique_ptr<zipios::FileCollection> file;
+    std::unique_ptr<Base::ZipArchive> file;
     std::unique_ptr<std::istream> zip;
 };
 

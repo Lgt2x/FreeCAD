@@ -25,9 +25,9 @@
 #include <Base/Persistence.h>
 #include <fastsignals/signal.h>
 
-namespace zipios
+namespace Base
 {
-class ZipInputStream;
+class ZipArchive;
 }
 
 namespace App
@@ -64,7 +64,7 @@ public:
 private:
     bool guiup {false};
     bool verbose {true};
-    zipios::ZipInputStream* stream {nullptr};
+    Base::ZipArchive* archive {nullptr};
     App::Document* appdoc {nullptr};
     std::vector<App::DocumentObject*> objects;
     std::map<std::string, std::string> nameMap;

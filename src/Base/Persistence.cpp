@@ -29,7 +29,7 @@
 #include <locale>
 #include <ranges>
 
-#include <zipios++/zipinputstream.h>
+#include "ZipArchive.h"
 
 #include <unicode/utf8.h>
 
@@ -198,8 +198,7 @@ std::string Persistence::validateXMLString(const std::string& str)
 
 void Persistence::dumpToStream(std::ostream& stream, int compression)
 {
-    // we need to close the zipstream to get a good result, the only way to do this is to delete the
-    // ZipWriter. Hence the scope...
+    // Finalize explicitly so write failures are reported before returning.
     {
         // create the writer
         Base::ZipWriter writer(stream);
@@ -213,13 +212,15 @@ void Persistence::dumpToStream(std::ostream& stream, int compression)
         Save(writer);
         writer.Stream() << "</Content>";
         writer.writeFiles();
+        writer.close();
     }
 }
 
 void Persistence::restoreFromStream(std::istream& stream)
 {
-    zipios::ZipInputStream zipstream(stream);
-    Base::XMLReader reader("", zipstream);
+    ZipArchive archive(stream);
+    auto content = archive.openEntry("Persistence.xml");
+    Base::XMLReader reader("", *content);
 
     if (!reader.isValid()) {
         throw Base::ValueError("Unable to construct reader");
@@ -227,6 +228,6 @@ void Persistence::restoreFromStream(std::istream& stream)
 
     reader.readElement("Content");
     Restore(reader);
-    reader.readFiles(zipstream);
+    reader.readFiles(archive);
     restoreFinished();
 }

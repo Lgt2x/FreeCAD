@@ -299,7 +299,6 @@ SET(FreeCADBase_CPP_SRCS
     XMLTools.cpp
     XMLParser.cpp
     ZipArchive.cpp
-    ZipHeader.cpp
 )
 
 SET(SWIG_HEADERS
@@ -377,7 +376,6 @@ SET(FreeCADBase_HPP_SRCS
     XMLTools.h
     XMLParser.h
     ZipArchive.h
-    ZipHeader.h
 )
 
 SET (FreeCADBase_CrashReporter_SRCS

@@ -31,8 +31,7 @@
 #include <iostream>
 #include <wincodec.h>
 #include <wincodecsdk.h>
-#include <zipios++/zipfile.h>
-#include <zipios++/zipinputstream.h>
+#include <Base/ZipArchive.h>
 #pragma comment(lib, "WindowsCodecs.lib")
 
 // The functions
@@ -258,15 +257,10 @@ STDMETHODIMP CThumbnailProvider::GetThumbnail(UINT cx, HBITMAP* phbmp, WTS_ALPHA
         }
 
         std::ifstream file(m_szFile, std::ios::in | std::ios::binary);
-        zipios::ZipInputStream zipstream(file);
-        zipios::ConstEntryPointer entry;
-        entry = zipstream.getNextEntry();
-        while (entry->isValid() && entry->getName() != "thumbnails/Thumbnail.png") {
-            entry = zipstream.getNextEntry();
-        }
-        if (entry && entry->isValid()) {
+        Base::ZipArchive archive(file);
+        if (archive.hasEntry("thumbnails/Thumbnail.png")) {
             // ok, we have found the file. Now, read it in byte for byte
-            std::istream* str = &zipstream;
+            auto str = archive.openEntry("thumbnails/Thumbnail.png");
             std::vector<unsigned char> content;
             unsigned char c;
             while (str->get((char&)c)) {
@@ -274,7 +268,7 @@ STDMETHODIMP CThumbnailProvider::GetThumbnail(UINT cx, HBITMAP* phbmp, WTS_ALPHA
             }
 
             // pass the memory buffer to an IStream to create the bitmap handle
-            IStream* stream = CreateStreamOnResource(&(content[0]), content.size());
+            IStream* stream = CreateStreamOnResource(content.data(), content.size());
             if (stream) {
                 IWICBitmapSource* bmpSrc = LoadBitmapFromStream(stream);
                 stream->Release();

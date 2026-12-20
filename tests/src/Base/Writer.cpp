@@ -4,6 +4,8 @@
 
 #include "Base/Exception.h"
 #include "Base/Writer.h"
+#include "Base/ZipArchive.h"
+#include <sstream>
 
 // Writer is designed to be a base class, so for testing we actually instantiate a StringWriter,
 // which is derived from it
@@ -17,6 +19,25 @@ protected:
 protected:
     Base::StringWriter _writer;
 };
+
+TEST(ZipWriterTest, ExplicitCloseFinalizesAllEntries)
+{
+    std::ostringstream output;
+    Base::ZipWriter writer(output);
+    writer.setLevel(6);
+    writer.putNextEntry("Document.xml");
+    writer.Stream() << "<Document/>";
+    writer.putNextEntry("data");
+    writer.Stream().write("a\0b", 3);
+    writer.writeFiles();
+    writer.close();
+
+    std::istringstream input(output.str());
+    Base::ZipArchive archive(input);
+    EXPECT_EQ(archive.entries().size(), 2);
+    EXPECT_EQ(archive.readEntry("Document.xml"), "<Document/>");
+    EXPECT_EQ(archive.readEntry("data"), std::string("a\0b", 3));
+}
 
 TEST_F(WriterTest, insertTextSimple)
 {

@@ -39,11 +39,8 @@
 #include <xercesc/sax/SAXParseException.hpp>
 #include <sstream>
 
-#include <zipios++/zipios-config.h>
-#include <zipios++/zipfile.h>
-#include <zipios++/zipinputstream.h>
-#include <zipios++/zipoutputstream.h>
-#include <zipios++/meta-iostreams.h>
+#include <Base/ZipArchive.h>
+#include <Base/Exception.h>
 
 #include "ProjectFile.h"
 #include "DocumentObject.h"
@@ -63,16 +60,13 @@ namespace
 class ZipTools
 {
 public:
-    static std::unique_ptr<zipios::ZipFile> open(const std::string& file)
+    static std::unique_ptr<Base::ZipArchive> open(const std::string& file)
     {
-        std::unique_ptr<zipios::ZipFile> project;
+        std::unique_ptr<Base::ZipArchive> project;
         try {
-            project = std::make_unique<zipios::ZipFile>(file);
-            if (!project->isValid()) {
-                project.reset();
-            }
+            project = std::make_unique<Base::ZipArchive>(file);
         }
-        catch (const std::exception&) {
+        catch (const Base::FileException&) {
         }
 
         return project;
@@ -326,7 +320,7 @@ bool ProjectFile::loadDocument()
         return false;
     }
 
-    std::unique_ptr<std::istream> str(project->getInputStream("Document.xml"));
+    auto str = project->hasEntry("Document.xml") ? project->openEntry("Document.xml") : nullptr;
     if (str) {
         std::unique_ptr<XercesDOMParser> parser(new XercesDOMParser);
         parser->setValidationScheme(XercesDOMParser::Val_Auto);
@@ -365,7 +359,7 @@ ProjectFile::Metadata ProjectFile::parseMetadata() const
     }
 
     ProjectFile::Metadata meta;
-    std::unique_ptr<std::istream> str(project->getInputStream("Document.xml"));
+    auto str = project->hasEntry("Document.xml") ? project->openEntry("Document.xml") : nullptr;
     if (str) {
         static const std::array gLS = { chLatin_L, chLatin_S, chNull };
 
@@ -476,8 +470,9 @@ bool ProjectFile::restoreObject(const std::string& name, App::PropertyContainer*
     Base::FileInfo fi(stdFile);
     Base::ifstream file(fi, std::ios::in | std::ios::binary);
 
-    zipios::ZipInputStream zipstream(file);
-    Base::XMLReader reader(stdFile.c_str(), zipstream);
+    Base::ZipArchive archive(file);
+    auto content = archive.openEntry("Document.xml");
+    Base::XMLReader reader(stdFile.c_str(), *content);
     reader.setVerbose(verbose);
 
     if (!reader.isValid()) {
@@ -507,7 +502,7 @@ bool ProjectFile::restoreObject(const std::string& name, App::PropertyContainer*
     }
     reader.readEndElement("ObjectData");
 
-    reader.readFiles(zipstream);
+    reader.readFiles(archive);
 
     return true;
 }
@@ -620,16 +615,19 @@ void ProjectFile::findFiles(XERCES_CPP_NAMESPACE::DOMNode* node,
 
 bool ProjectFile::containsFile(const std::string& name) const
 {
-    zipios::ZipFile project(stdFile);
-    auto entry = project.getEntry(name);
-    return entry != nullptr;
+    Base::ZipArchive project(stdFile);
+    return project.hasEntry(name);
 }
 
 uint32_t ProjectFile::sizeOfFile(const std::string& name) const
 {
-    zipios::ZipFile project(stdFile);
-    auto entry = project.getEntry(name);
-    return entry == nullptr ? 0 : entry->getSize();
+    Base::ZipArchive project(stdFile);
+    for (const auto& entry : project.entries()) {
+        if (entry.name == name) {
+            return static_cast<uint32_t>(entry.size);
+        }
+    }
+    return 0;
 }
 
 std::list<std::string> ProjectFile::getInputFiles(const std::string& name) const
@@ -689,15 +687,20 @@ void ProjectFile::findFiles(XERCES_CPP_NAMESPACE::DOMNode* node,
 
 std::string ProjectFile::extractInputFile(const std::string& name)
 {
-    zipios::ZipFile project(stdFile);
-    std::unique_ptr<std::istream> str(project.getInputStream(name));
-    if (str) {
+    Base::ZipArchive project(stdFile);
+    if (project.hasEntry(name)) {
         // write it to a tmp. file as writing to the string stream
         // might take too long
         Base::FileInfo fi(Base::FileInfo::getTempFileName());
         Base::ofstream file(fi, std::ios::out | std::ios::binary);
-        std::streambuf* buf = file.rdbuf();
-        (*str) >> buf;
+        try {
+            project.readEntry(name, file);
+        }
+        catch (...) {
+            file.close();
+            fi.deleteFile();
+            throw;
+        }
         file.flush();
         file.close();
         return fi.filePath();
@@ -721,10 +724,9 @@ void ProjectFile::readInputFile(const std::string& name, std::ostream& str)
 // file)
 void ProjectFile::readInputFileDirect(const std::string& name, std::ostream& str) const
 {
-    zipios::ZipFile project(stdFile);
-    std::unique_ptr<std::istream> istr(project.getInputStream(name));
-    if (istr) {
-        *istr >> str.rdbuf();
+    Base::ZipArchive project(stdFile);
+    if (project.hasEntry(name)) {
+        project.readEntry(name, str);
     }
 }
 
@@ -735,35 +737,27 @@ std::string ProjectFile::replaceInputFile(const std::string& name, std::istream&
     std::string fn = stdFile;
     fn += ".";
     fn += uuid;
-    Base::FileInfo tmp(fn);
-    Base::ofstream newZip(tmp, std::ios::out | std::ios::binary);
-
     // standard compression
     const int compressionLevel = 6;
-    zipios::ZipOutputStream outZip(newZip);
-    outZip.setComment("FreeCAD Document");
-    outZip.setLevel(compressionLevel);
+    Base::ZipArchive outZip(fn, Base::ZipArchive::Mode::Create);
+    outZip.setCompressionLevel(compressionLevel);
 
     // open the original zip file
-    zipios::ZipFile project(stdFile);
-    zipios::ConstEntries files = project.entries();
+    Base::ZipArchive project(stdFile);
+    const auto& files = project.entries();
     for (const auto& it : files) {
-        std::string file = it->getFileName();
-        outZip.putNextEntry(file);
+        const std::string& file = it.name;
+        auto& output = outZip.beginEntry(file);
         if (file == name) {
-            inp >> outZip.rdbuf();
+            inp >> output.rdbuf();
         }
         else {
-            std::unique_ptr<std::istream> str(project.getInputStream(file));
-            if (str) {
-                *str >> outZip.rdbuf();
-            }
+            project.readEntry(file, output);
         }
     }
 
     project.close();
     outZip.close();
-    newZip.close();
 
     return fn;
 }
@@ -775,37 +769,29 @@ std::string ProjectFile::replaceInputFiles(const std::map<std::string, std::istr
     std::string fn = stdFile;
     fn += ".";
     fn += uuid;
-    Base::FileInfo tmp(fn);
-    Base::ofstream newZip(tmp, std::ios::out | std::ios::binary);
-
     // standard compression
     const int compressionLevel = 6;
-    zipios::ZipOutputStream outZip(newZip);
-    outZip.setComment("FreeCAD Document");
-    outZip.setLevel(compressionLevel);
+    Base::ZipArchive outZip(fn, Base::ZipArchive::Mode::Create);
+    outZip.setCompressionLevel(compressionLevel);
 
     // open the original zip file
-    zipios::ZipFile project(stdFile);
-    zipios::ConstEntries files = project.entries();
+    Base::ZipArchive project(stdFile);
+    const auto& files = project.entries();
     for (const auto& it : files) {
-        std::string file = it->getFileName();
-        outZip.putNextEntry(file);
+        const std::string& file = it.name;
+        auto& output = outZip.beginEntry(file);
 
         auto jt = inp.find(file);
         if (jt != inp.end()) {
-            *jt->second >> outZip.rdbuf();
+            *jt->second >> output.rdbuf();
         }
         else {
-            std::unique_ptr<std::istream> str(project.getInputStream(file));
-            if (str) {
-                *str >> outZip.rdbuf();
-            }
+            project.readEntry(file, output);
         }
     }
 
     project.close();
     outZip.close();
-    newZip.close();
 
     return fn;
 }
@@ -817,22 +803,18 @@ std::string ProjectFile::replacePropertyFiles(const std::map<std::string, App::P
     std::string fn = stdFile;
     fn += ".";
     fn += uuid;
-    Base::FileInfo tmp(fn);
-    Base::ofstream newZip(tmp, std::ios::out | std::ios::binary);
-
     // open extra scope
     {
         // standard compression
         const int compressionLevel = 6;
-        Base::ZipWriter writer(newZip);
-        writer.setComment("FreeCAD Document");
+        Base::ZipWriter writer(fn.c_str());
         writer.setLevel(compressionLevel);
 
         // open the original zip file
-        zipios::ZipFile project(stdFile);
-        zipios::ConstEntries files = project.entries();
+        Base::ZipArchive project(stdFile);
+        const auto& files = project.entries();
         for (const auto& it : files) {
-            std::string file = it->getFileName();
+            const std::string& file = it.name;
             writer.putNextEntry(file.c_str());
 
             auto jt = props.find(file);
@@ -840,13 +822,11 @@ std::string ProjectFile::replacePropertyFiles(const std::map<std::string, App::P
                 jt->second->SaveDocFile(writer);
             }
             else {
-                std::unique_ptr<std::istream> str(project.getInputStream(file));
-                if (str) {
-                    *str >> writer.Stream().rdbuf();
-                }
+                project.readEntry(file, writer.Stream());
             }
         }
         project.close();
+        writer.close();
     }
 
     return fn;

@@ -41,7 +41,7 @@
 #include <Base/XMLTools.h>
 #include "Core/Iterator.h"
 #include "Core/IO/Writer3MF.h"
-#include <zipios++/zipoutputstream.h>
+#include <Base/ZipArchive.h>
 
 #include "Exporter.h"
 
@@ -336,7 +336,12 @@ void Exporter3MF::setForceModel(bool model)
 
 void Exporter3MF::write()
 {
-    d->writer3mf.Save();
+    try {
+        d->writer3mf.Save();
+    }
+    catch (const Base::Exception& error) {
+        std::cerr << "Saving 3MF mesh failed: " << error.what() << std::endl;
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -348,15 +353,14 @@ ExporterAMF::ExporterAMF(std::string fileName, const std::map<std::string, std::
 
     Base::FileInfo fi(fileName);
     if (compress) {
-        auto* zipStreamPtr(new zipios::ZipOutputStream(fi.filePath()));
+        archive = std::make_unique<Base::ZipArchive>(fi.filePath(), Base::ZipArchive::Mode::Create);
 
         // ISO 52915 specifies that compressed AMF files are zip-compressed and
         // must contain the AMF XML in an entry with the same name as the
         // compressed file.  It's OK to have other files in the zip too.
-        zipStreamPtr->putNextEntry(zipios::ZipCDirEntry(fi.fileName()));
+        outputStreamPtr = &archive->beginEntry(fi.fileName());
 
         // Default compression seems to work fine.
-        outputStreamPtr = zipStreamPtr;
     }
     else {
         outputStreamPtr = new Base::ofstream(fi, std::ios::out | std::ios::binary);
@@ -374,7 +378,12 @@ ExporterAMF::ExporterAMF(std::string fileName, const std::map<std::string, std::
 
 ExporterAMF::~ExporterAMF()
 {
-    write();
+    try {
+        write();
+    }
+    catch (const Base::Exception& error) {
+        std::cerr << "Saving AMF mesh failed: " << error.what() << std::endl;
+    }
 }
 
 void ExporterAMF::write()
@@ -390,7 +399,13 @@ void ExporterAMF::write()
         }
         *outputStreamPtr << "\t</constellation>\n"
                          << "</amf>\n";
-        delete outputStreamPtr;
+        if (archive) {
+            archive->close();
+        }
+        else {
+            delete outputStreamPtr;
+        }
+        outputStreamPtr = nullptr;
     }
 }
 

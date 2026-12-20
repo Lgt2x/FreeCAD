@@ -5,13 +5,14 @@
 #include <filesystem>
 #include <fstream>
 
-#include <zipios++/zipoutputstream.h>
-
 #include "InitApplication.h"
 #include <App/ProjectFile.h>
 #include <App/InventorObject.h>
+#include <Base/Exception.h>
 #include <Base/Stream.h>
 #include <Base/Type.h>
+#include <Base/ZipArchive.h>
+#include <src/TempDirectory.h>
 
 // NOLINTBEGIN
 class ProjectFileTest: public ::testing::Test
@@ -51,10 +52,9 @@ protected:
         const std::string url = (path.starts_with('/') ? "file://" : "file:///") + path;
 
         const std::string project = Base::FileInfo::getTempFileName() + ".FCStd";
-        zipios::ZipOutputStream stream(project);
-        stream.putNextEntry("Document.xml");
-        stream << R"(<!DOCTYPE Document SYSTEM ")" << url << R"(">)" << body;
-        stream.closeEntry();
+        Base::ZipArchive stream(project, Base::ZipArchive::Mode::Create);
+        stream.beginEntry("Document.xml")
+            << R"(<!DOCTYPE Document SYSTEM ")" << url << R"(">)" << body;
         stream.close();
 
         craftedFiles = {dtd, project};
@@ -174,5 +174,59 @@ TEST_F(ProjectFileTest, getThumbnailFile)
     file.close();
     EXPECT_EQ(fi.size(), 2857);
     fi.deleteFile();
+}
+
+TEST_F(ProjectFileTest, replacementPreservesFullEntryPaths)
+{
+    tests::TempDirectory directory("ProjectReplacement");
+    const auto path = directory.string() + "/project.FCStd";
+    {
+        Base::ZipArchive archive(path, Base::ZipArchive::Mode::Create);
+        archive.addEntry("Document.xml", "<Document/>");
+        archive.addEntry("thumbnails/Thumbnail.png", "original");
+        archive.addEntry("other/Thumbnail.png", "unchanged");
+        archive.close();
+    }
+    App::ProjectFile project(path);
+    std::istringstream replacement("replacement");
+    const auto replacedPath = project.replaceInputFile("thumbnails/Thumbnail.png", replacement);
+    Base::ZipArchive replaced(replacedPath);
+    EXPECT_EQ(replaced.entries().size(), 3);
+    EXPECT_EQ(replaced.readEntry("thumbnails/Thumbnail.png"), "replacement");
+    EXPECT_EQ(replaced.readEntry("other/Thumbnail.png"), "unchanged");
+    EXPECT_EQ(replaced.readEntry("Document.xml"), "<Document/>");
+}
+
+TEST_F(ProjectFileTest, corruptEmbeddedFileIsNotSilentlyCopied)
+{
+    tests::TempDirectory directory("CorruptProjectFile");
+    const auto path = directory.string() + "/project.FCStd";
+    const std::string payload(200000, 'x');
+    std::ostringstream bytes;
+    {
+        Base::ZipArchive archive(bytes, Base::ZipArchive::Mode::Create);
+        archive.addEntry("Document.xml", "<Document/>");
+        archive.addEntry("data", payload, false);
+        archive.close();
+    }
+    auto content = bytes.str();
+    const auto offset = content.find(payload);
+    ASSERT_NE(offset, std::string::npos);
+    content[offset + payload.size() - 1] ^= 1;
+    {
+        Base::ofstream output {Base::FileInfo(path), std::ios::binary};
+        output.write(content.data(), content.size());
+        ASSERT_TRUE(output.good());
+    }
+    App::ProjectFile project(path);
+    std::ostringstream output;
+    EXPECT_THROW(project.extractInputFile("data"), Base::FileException);
+    EXPECT_THROW(project.readInputFileDirect("data", output), Base::FileException);
+    std::istringstream replacement("<Replacement/>");
+    EXPECT_THROW(project.replaceInputFile("Document.xml", replacement), Base::FileException);
+    EXPECT_THROW(project.replaceInputFiles({}), Base::FileException);
+    EXPECT_THROW(project.replacePropertyFiles({}), Base::FileException);
+    EXPECT_EQ(Base::FileInfo(directory.string()).getDirectoryContent().size(), 1);
+    EXPECT_EQ(Base::ZipArchive(path).readEntry("Document.xml"), "<Document/>");
 }
 // NOLINTEND

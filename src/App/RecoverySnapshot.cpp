@@ -125,20 +125,14 @@ void writeCompressedRecoverySnapshot(const App::Document& doc, bool saveBinaryBr
     std::string fileName = doc.TransientDir.getValue();
     fileName += "/fc_recovery_file.fcstd";
 
-    Base::FileInfo fileInfo(fileName);
-    Base::ofstream file(fileInfo, std::ios::out | std::ios::binary);
-    if (!file.is_open()) {
-        throw Base::FileException("Failed to open auto-recovery archive", fileInfo);
-    }
-
-    Base::ZipWriter writer(file);
+    Base::ZipWriter writer(fileName.c_str());
     if (saveBinaryBrep) {
         writer.setMode("BinaryBrep");
     }
 
-    writer.setComment("AutoRecovery file");
     writer.setLevel(1);  // Prefer lower latency over compression ratio for autosave.
     writeRecoverySnapshotContents(doc, writer);
+    writer.close();
 }
 
 }  // namespace

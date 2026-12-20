@@ -22,6 +22,7 @@
  *                                                                         *
  ***************************************************************************/
 
+#include <algorithm>
 #include <map>
 #include <vector>
 #include <iostream>
@@ -43,10 +44,7 @@
 #include "Stream.h"
 #include "XMLTools.h"
 
-#ifdef _MSC_VER
-# include <zipios++/zipios-config.h>
-#endif
-#include <zipios++/zipinputstream.h>
+#include "ZipArchive.h"
 #include <boost/iostreams/filtering_stream.hpp>
 
 using namespace std;
@@ -439,7 +437,7 @@ void Base::XMLReader::readBinFile(const char* filename)
     to.close();
 }
 
-void Base::XMLReader::readFiles(zipios::ZipInputStream& zipstream) const
+void Base::XMLReader::readFiles(ZipArchive& archive) const
 {
     // It's possible that not all objects inside the document could be created, e.g. if a module
     // is missing that would know these object types. So, there may be data files inside the zip
@@ -448,33 +446,19 @@ void Base::XMLReader::readFiles(zipios::ZipInputStream& zipstream) const
     // the zip file. This happens e.g. if a document is written without GUI up but is read with GUI
     // up. In this case the associated GUI document asks for its file which is not part of the ZIP
     // file, then.
-    // In either case it's guaranteed that the order of the files is kept.
-    zipios::ConstEntryPointer entry;
-    try {
-        entry = zipstream.getNextEntry();
-    }
-    catch (const std::exception&) {
-        // There is no further file at all. This can happen if the
-        // project file was created without GUI
-        return;
-    }
-    std::vector<FileEntry>::const_iterator it = FileList.begin();
+    // Restore in registration order. Each entry has its own stream, including nested readers.
+    const auto& entries = archive.entries();
     Base::SequencerLauncher seq("Importing project files...", FileList.size());
-    while (entry->isValid() && it != FileList.end()) {
-        std::vector<FileEntry>::const_iterator jt = it;
-        // Check if the current entry is registered, otherwise check the next registered files as
-        // soon as both file names match
-        while (jt != FileList.end() && entry->getName() != jt->FileName) {
-            ++jt;
-        }
-        // If this condition is true both file names match and we can read-in the data, otherwise
-        // no file name for the current entry in the zip was registered.
-        if (jt != FileList.end()) {
+    for (const auto& file : FileList) {
+        const auto entry = std::ranges::find(entries, file.FileName, &ZipArchive::Entry::name);
+        if (entry != entries.end()) {
             try {
-                Base::Reader reader(zipstream, jt->FileName, FileVersion);
-                jt->Object->RestoreDocFile(reader);
+                auto input = archive.openEntry(file.FileName);
+                Base::Reader reader(*input, file.FileName, FileVersion);
+                reader.exceptions(std::ios::badbit);
+                file.Object->RestoreDocFile(reader);
                 if (reader.getLocalReader()) {
-                    reader.getLocalReader()->readFiles(zipstream);
+                    reader.getLocalReader()->readFiles(archive);
                 }
             }
             catch (...) {
@@ -483,28 +467,17 @@ void Base::XMLReader::readFiles(zipios::ZipInputStream& zipstream) const
                 // less data than the file size would allow.
                 // All what we need to do is to notify the user about the
                 // failure.
-                if (entry->getSize() == 0) {
-                    Base::Console().log("Skipped empty embedded file: {}\n", entry->toString());
+                if (entry->size == 0) {
+                    Base::Console().log("Skipped empty embedded file: {}\n", entry->name);
                 }
                 else {
-                    Base::Console().error("Reading failed from embedded file: {}\n", entry->toString());
-                    FailedFiles.push_back(jt->FileName);
+                    Base::Console().error("Reading failed from embedded file: {}\n", entry->name);
+                    FailedFiles.push_back(file.FileName);
                 }
             }
-            // Go to the next registered file name
-            it = jt + 1;
         }
 
         seq.next();
-
-        // In either case we must go to the next entry
-        try {
-            entry = zipstream.getNextEntry();
-        }
-        catch (const std::exception&) {
-            // there is no further entry
-            break;
-        }
     }
 }
 

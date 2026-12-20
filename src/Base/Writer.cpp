@@ -42,7 +42,6 @@
 #include "Tools.h"
 
 #include <boost/iostreams/filtering_stream.hpp>
-#include <zipios++/zipinputstream.h>
 
 using namespace Base;
 
@@ -342,26 +341,21 @@ void Writer::putNextEntry(const char* file, const char* obj)
 // ----------------------------------------------------------------------------
 
 ZipWriter::ZipWriter(const char* FileName)
-    : ZipStream(FileName)
-{
-    ZipStream.imbue(std::locale::classic());
-    ZipStream.precision(std::numeric_limits<double>::digits10 + 1);
-    ZipStream.setf(std::ios::fixed, std::ios::floatfield);
-}
+    : ZipStream(FileName, ZipArchive::Mode::Create)
+{}
 
 ZipWriter::ZipWriter(std::ostream& os)
-    : ZipStream(os)
-{
-    ZipStream.imbue(std::locale::classic());
-    ZipStream.precision(std::numeric_limits<double>::digits10 + 1);
-    ZipStream.setf(std::ios::fixed, std::ios::floatfield);
-}
+    : ZipStream(os, ZipArchive::Mode::Create)
+{}
 
 void ZipWriter::putNextEntry(const char* file, const char* obj)
 {
     Writer::putNextEntry(file, obj);
 
-    ZipStream.putNextEntry(file);
+    auto& output = ZipStream.beginEntry(file);
+    output.imbue(std::locale::classic());
+    output.precision(std::numeric_limits<double>::digits10 + 1);
+    output.setf(std::ios::fixed, std::ios::floatfield);
 
     Writer::checkErrNo();
 }
@@ -381,11 +375,12 @@ void ZipWriter::writeFiles()
     }
 }
 
-ZipWriter::~ZipWriter()
+void ZipWriter::close()
 {
     ZipStream.close();
 }
 
+ZipWriter::~ZipWriter() = default;
 // ----------------------------------------------------------------------------
 
 FileWriter::FileWriter(const char* DirName)
