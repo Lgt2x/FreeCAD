@@ -58,6 +58,7 @@
 #include <App/Document.h>
 #include <Base/Console.h>
 #include <Base/Exception.h>
+#include <Base/GzipOutputStream.h>
 #include <Base/Sequencer.h>
 #include <Base/Stream.h>
 #include <Base/Tools.h>
@@ -86,7 +87,6 @@
 #include <Mod/Mesh/App/Core/Visitor.h>
 #include <Mod/Mesh/App/MeshFeature.h>
 #include <Mod/Mesh/Gui/ViewProviderMeshPy.h>
-#include <zipios++/gzipoutputstream.h>
 
 #include "SoFCIndexedFaceSet.h"
 #include "SoFCMeshObject.h"
@@ -735,8 +735,8 @@ bool ViewProviderMesh::exportToVrml(const char* filename, const MeshCore::Materi
     Base::FileInfo fi(filename);
     if (binary) {
         Base::ofstream str(fi, std::ios::out | std::ios::binary);
-        zipios::GZIPOutputStream gzip(str);
-        if (gzip) {
+        if (str) {
+            Base::GzipOutputStream gzip(str);
             gzip << buffer;
             gzip.close();
             return true;

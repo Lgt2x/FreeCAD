@@ -66,7 +66,6 @@ packages=(
   libx11-dev
   libxerces-c-dev
   libyaml-cpp-dev
-  libzipios++-dev
   libarchive-dev
   netgen
   netgen-headers

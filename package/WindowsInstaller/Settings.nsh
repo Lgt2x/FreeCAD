@@ -24,7 +24,7 @@ These typically need to be modified for each FreeCAD release
     !define FILES_FREECAD "${__FILEDIR__}\FreeCAD"
 !endif
 !ifndef FILES_THUMBS
-    !define FILES_THUMBS "${__FILEDIR__}\thumbnail"
+    !error "Set FILES_THUMBS to the directory containing a rebuilt FCStdThumbnail.dll"
 !endif
 
 # msvc redistributables location is required for LibPack builds but not conda

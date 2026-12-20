@@ -83,9 +83,6 @@
 /* Define to 1 if you have the <stdlib.h> header file. */
 #cmakedefine HAVE_STDLIB_H
 
-/* define if the compiler has std compliant iostream library */
-#cmakedefine HAVE_STD_IOSTREAM
-
 /* Define to 1 if you have the <strings.h> header file. */
 #cmakedefine HAVE_STRINGS_H
 
@@ -139,9 +136,6 @@
 
 /* Define to 1 if you have the ANSI C header files. */
 #cmakedefine STDC_HEADERS
-
-/* Define to 1 to build zipios++ sources with iostream. */
-#cmakedefine USE_STD_IOSTREAM
 
 /* Version number of package */
 #define VERSION "${PACKAGE_VERSION}"
