@@ -12,6 +12,9 @@
 #include "App/StringHasher.h"
 #include "Base/Writer.h"
 #include <src/App/InitApplication.h>
+#include <src/TempDirectory.h>
+#include <Base/ZipArchive.h>
+#include <algorithm>
 
 using ::testing::Eq;
 using ::testing::Ne;
@@ -132,6 +135,42 @@ TEST_F(DocumentTest, importObjectsRestoresSourceStringHasher)
     EXPECT_GT(restoredStringCount, 0);
     connection.disconnect();
     std::remove(savedPath.c_str());
+}
+
+TEST_F(DocumentTest, RestoresDocumentAndEmbeddedDataWithReversedZipOrder)
+{
+    tests::TempDirectory directory("ReorderedFcstd");
+    const auto originalPath = directory.string() + "/original.FCStd";
+    const auto reorderedPath = directory.string() + "/reordered.FCStd";
+    const std::string marker = "persisted embedded data";
+    auto hasher = doc()->getStringHasher();
+    hasher->setSaveAll(true);
+    hasher->getID(marker.c_str());
+    const auto expected = hasher->getIDMap();
+    doc()->Comment.setValue("Reordered archive");
+    ASSERT_TRUE(doc()->saveAs(originalPath.c_str()));
+    {
+        Base::ZipArchive original(originalPath);
+        auto entries = original.entries();
+        ASSERT_GT(entries.size(), 1);
+        ASSERT_EQ(entries.front().name, "Document.xml");
+        std::reverse(entries.begin(), entries.end());
+        Base::ZipArchive reordered(reorderedPath, Base::ZipArchive::Mode::Create);
+        for (const auto& entry : entries) {
+            reordered.addEntry(entry.name, original.readEntry(entry.name));
+        }
+        reordered.close();
+    }
+    doc()->Comment.setValue("changed before restore");
+    doc()->restore(reorderedPath.c_str());
+    EXPECT_EQ(doc()->Comment.getStrValue(), "Reordered archive");
+    const auto restored = doc()->getStringHasher()->getIDMap();
+    ASSERT_EQ(restored.size(), expected.size());
+    for (const auto& [id, value] : expected) {
+        const auto found = restored.find(id);
+        ASSERT_NE(found, restored.end());
+        EXPECT_EQ(found->second.toString(), value.toString());
+    }
 }
 
 // NOLINTEND(readability-magic-numbers)

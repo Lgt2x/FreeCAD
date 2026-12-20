@@ -31,7 +31,8 @@
 #include <vector>
 #include <memory>
 
-#include <zipios++/zipoutputstream.h>
+#include "ZipArchive.h"
+#include <fstream>
 
 #include <Base/UniqueNameManager.h>
 
@@ -209,9 +210,7 @@ private:
 };
 
 
-/** The ZipWriter class
- * This is an important helper class implementation for the store and retrieval system
- * of persistent objects in FreeCAD.
+/** ZIP-backed writer for persistent objects.
  * \see Base::Persistence
  * \author Juergen Riegel
  */
@@ -226,23 +225,22 @@ public:
 
     std::ostream& Stream() override
     {
-        return ZipStream;
+        return ZipStream.entryStream();
     }
 
     const std::ostream& Stream() const override
     {
-        return ZipStream;
+        return ZipStream.entryStream();
     }
 
-    void setComment(const char* str)
-    {
-        ZipStream.setComment(str);
-    }
     void setLevel(int level)
     {
-        ZipStream.setLevel(level);
+        ZipStream.setCompressionLevel(level);
     }
     void putNextEntry(const char* filename, const char* objName = nullptr) override;
+    /// Call after writeFiles() to finalize the archive and report failures.
+    /// Destruction without close() discards pending changes.
+    void close();
 
     ZipWriter(const ZipWriter&) = delete;
     ZipWriter(ZipWriter&&) = delete;
@@ -250,7 +248,7 @@ public:
     ZipWriter& operator=(ZipWriter&&) = delete;
 
 private:
-    zipios::ZipOutputStream ZipStream;
+    ZipArchive ZipStream;
 };
 
 /** The StringWriter class

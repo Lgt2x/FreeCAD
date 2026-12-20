@@ -39,10 +39,6 @@
 #include "FileInfo.h"
 
 
-namespace zipios
-{
-class ZipInputStream;
-}
 
 namespace XERCES_CPP_NAMESPACE
 {
@@ -53,6 +49,7 @@ class SAX2XMLReader;
 
 namespace Base
 {
+class ZipArchive;
 class Persistence;
 
 /** The XML reader class
@@ -276,8 +273,8 @@ public:
     //@{
     /// add a read request of a persistent object
     const char* addFile(const char* Name, Base::Persistence* Object);
-    /// process the requested file writes
-    void readFiles(zipios::ZipInputStream& zipstream) const;
+    /// Process registered file reads in registration order.
+    void readFiles(ZipArchive& archive) const;
     /// Returns whether reader has any registered filenames
     bool hasFilenames() const;
     /// returns true if reading the file \a filename has failed

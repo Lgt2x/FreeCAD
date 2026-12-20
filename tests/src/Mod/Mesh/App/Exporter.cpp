@@ -9,6 +9,131 @@
 #include <Mod/Mesh/App/Exporter.h>
 #include <Mod/Mesh/App/FeatureMeshSolid.h>
 #include <Mod/Mesh/App/Mesh.h>
+#include <Mod/Mesh/App/Core/IO/Reader3MF.h>
+#include <Base/ZipArchive.h>
+#include <src/TempDirectory.h>
+#include <src/ZipFixture.h>
+#include <QXmlStreamReader>
+#include <sstream>
+
+class MeshArchiveExporterTest: public ::testing::Test
+{
+protected:
+    static void SetUpTestSuite()
+    {
+        tests::initApplication();
+    }
+
+    Mesh::MeshObject triangle() const
+    {
+        MeshCore::MeshKernel kernel;
+        kernel.AddFacet(
+            MeshCore::MeshGeomFacet(
+                Base::Vector3f(0, 0, 0),
+                Base::Vector3f(1, 0, 0),
+                Base::Vector3f(0, 1, 0)
+            )
+        );
+        return Mesh::MeshObject(kernel);
+    }
+
+    tests::TempDirectory directory {"MeshArchiveExporter"};
+};
+
+TEST_F(MeshArchiveExporterTest, ThreeMfFileRoundTrip)
+{
+    const auto path = directory.string() + "/mesh.3mf";
+    {
+        Mesh::Exporter3MF exporter(path, {});
+        ASSERT_TRUE(exporter.addMesh("triangle", triangle()));
+    }
+    MeshCore::Reader3MF reader(path);
+    ASSERT_TRUE(reader.Load());
+    const auto ids = reader.GetMeshIds();
+    ASSERT_EQ(ids.size(), 1);
+    const auto& mesh = reader.GetMesh(ids.front());
+    EXPECT_EQ(mesh.CountPoints(), 3);
+    EXPECT_EQ(mesh.CountFacets(), 1);
+    EXPECT_FLOAT_EQ(mesh.GetBoundBox().MaxX, 1.0F);
+    EXPECT_FLOAT_EQ(mesh.GetBoundBox().MaxY, 1.0F);
+}
+
+TEST_F(MeshArchiveExporterTest, ThreeMfStreamRoundTrip)
+{
+    std::ostringstream bytes;
+    MeshCore::Writer3MF writer(bytes);
+    const auto mesh = triangle();
+    ASSERT_TRUE(writer.AddMesh(mesh.getKernel(), Base::Matrix4D(), "triangle"));
+    ASSERT_TRUE(writer.Save());
+
+    std::istringstream input(bytes.str());
+    MeshCore::Reader3MF reader(input);
+    ASSERT_TRUE(reader.Load());
+    const auto ids = reader.GetMeshIds();
+    ASSERT_EQ(ids.size(), 1);
+    EXPECT_EQ(reader.GetMesh(ids.front()).CountFacets(), 1);
+}
+
+TEST_F(MeshArchiveExporterTest, ImportsThreeMfCompressionFlagsAndDataDescriptorsDirectly)
+{
+    std::ostringstream bytes;
+    MeshCore::Writer3MF writer(bytes);
+    const auto mesh = triangle();
+    ASSERT_TRUE(writer.AddMesh(mesh.getKernel(), Base::Matrix4D(), "triangle"));
+    ASSERT_TRUE(writer.Save());
+    std::istringstream input(bytes.str());
+    Base::ZipArchive exported(input);
+    std::ostringstream singleEntry;
+    {
+        Base::ZipArchive archive(singleEntry, Base::ZipArchive::Mode::Create);
+        archive.addEntry("3D/3dmodel.model", exported.readEntry("3D/3dmodel.model"));
+        archive.close();
+    }
+
+    const auto path = directory.string() + "/flags.3mf";
+    for (unsigned char flags : {0x02, 0x04, 0x06, 0x08}) {
+        SCOPED_TRACE(static_cast<int>(flags));
+        const auto data = tests::zipWithFlags(singleEntry.str(), flags, flags == 0x08);
+        {
+            Base::ofstream output {Base::FileInfo(path), std::ios::binary};
+            output.write(data.data(), data.size());
+            ASSERT_TRUE(output.good());
+        }
+        MeshCore::MeshKernel restored;
+        MeshCore::MeshInput importer(restored);
+        ASSERT_TRUE(importer.LoadAny(path.c_str()));
+        EXPECT_EQ(restored.CountPoints(), 3);
+        EXPECT_EQ(restored.CountFacets(), 1);
+        EXPECT_FLOAT_EQ(restored.GetBoundBox().MaxX, 1.0F);
+        EXPECT_FLOAT_EQ(restored.GetBoundBox().MaxY, 1.0F);
+    }
+}
+
+TEST_F(MeshArchiveExporterTest, CompressedAmfContainsCompleteModel)
+{
+    const auto path = directory.string() + "/mesh.amf";
+    {
+        Mesh::ExporterAMF exporter(path, {}, true);
+        ASSERT_TRUE(exporter.addMesh("triangle", triangle()));
+    }
+    Base::ZipArchive archive(path);
+    ASSERT_EQ(archive.entries().size(), 1);
+    ASSERT_TRUE(archive.hasEntry("mesh.amf"));
+    const auto data = archive.readEntry("mesh.amf");
+    QXmlStreamReader xml(QByteArray(data.data(), static_cast<int>(data.size())));
+    int vertices = 0;
+    int triangles = 0;
+    while (!xml.atEnd()) {
+        xml.readNext();
+        if (xml.isStartElement()) {
+            vertices += xml.name() == QLatin1String("vertex");
+            triangles += xml.name() == QLatin1String("triangle");
+        }
+    }
+    EXPECT_FALSE(xml.hasError());
+    EXPECT_EQ(vertices, 3);
+    EXPECT_EQ(triangles, 1);
+}
 
 class ExporterTest: public ::testing::Test
 {

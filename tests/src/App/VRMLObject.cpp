@@ -28,8 +28,7 @@
 #include <sstream>
 #include <string>
 
-#include <zipios++/zipfile.h>
-#include <zipios++/zipoutputstream.h>
+#include <Base/ZipArchive.h>
 
 #include <App/Application.h>
 #include <App/Document.h>
@@ -137,14 +136,11 @@ protected:
         const std::string original("FreeCAD/FreeCAD1.png");
         std::string output = Base::FileInfo::getTempFileName() + ".FCStd";
 
-        zipios::ZipFile input(baseFileName());
-        zipios::ZipOutputStream stream(output);
+        Base::ZipArchive input(baseFileName());
+        Base::ZipArchive stream(output, Base::ZipArchive::Mode::Create);
         for (const auto& entry : input.entries()) {
-            std::string name = entry->getName();
-            std::unique_ptr<std::istream> in(input.getInputStream(entry));
-            std::ostringstream buffer;
-            buffer << in->rdbuf();
-            std::string data = buffer.str();
+            std::string name = entry.name;
+            std::string data = input.readEntry(name);
 
             if (name == "Document.xml") {
                 std::string::size_type pos = data.find(original);
@@ -158,9 +154,7 @@ protected:
                 data = "VRML_RESOURCE_PATH_TRAVERSAL_MARKER\n";
             }
 
-            stream.putNextEntry(name);
-            stream.write(data.data(), static_cast<std::streamsize>(data.size()));
-            stream.closeEntry();
+            stream.addEntry(name, data);
         }
         stream.close();
 

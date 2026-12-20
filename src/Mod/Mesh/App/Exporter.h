@@ -263,6 +263,7 @@ private:
 
 private:
     std::ostream* outputStreamPtr {nullptr};
+    std::unique_ptr<Base::ZipArchive> archive;
     int nextObjectIndex {0};
 
     /// Helper for putting Base::Vector3f objects into a std::map in addMesh()
