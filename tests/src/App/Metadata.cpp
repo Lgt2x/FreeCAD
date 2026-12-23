@@ -27,11 +27,11 @@
 
 #include <filesystem>
 #include <fstream>
+#include <string_view>
 
 #include "App/Metadata.h"
 #include "Base/Exception.h"
 #include "Base/FileInfo.h"
-#include <xercesc/util/PlatformUtils.hpp>
 
 // NOLINTBEGIN(readability-named-parameter)
 
@@ -49,7 +49,7 @@ TEST(ContactTest, ContactParameterConstruction)
     ASSERT_EQ(contact.email, "email@some.com");
 }
 
-TEST(ContactTest, ContactNullDomNodeConstruction)
+TEST(ContactTest, ContactNullElementConstruction)
 {
     auto contact = App::Meta::Contact(nullptr);
     ASSERT_EQ(contact.name, "");
@@ -81,7 +81,7 @@ TEST(LicenseTest, LicenseParameterConstruction)
     ASSERT_EQ(contact.file, "path/to/file");
 }
 
-TEST(LicenseTest, LicenseNullDomNodeConstruction)
+TEST(LicenseTest, LicenseNullElementConstruction)
 {
     auto contact = App::Meta::License(nullptr);
     ASSERT_EQ(contact.name, "");
@@ -113,7 +113,7 @@ TEST(UrlTest, UrlParameterConstruction)
     ASSERT_EQ(url.type, App::Meta::UrlType::documentation);
 }
 
-TEST(UrlTest, UrlNullDomNodeConstruction)
+TEST(UrlTest, UrlNullElementConstruction)
 {
     auto url = App::Meta::Url(nullptr);
     ASSERT_EQ(url.location, "");
@@ -198,14 +198,6 @@ TEST(VersionTest, VersionOperatorComparison)
 class MetadataTest: public ::testing::Test
 {
 protected:
-    void SetUp() override
-    {
-        XERCES_CPP_NAMESPACE::XMLPlatformUtils::Initialize();
-    }
-    void TearDown() override
-    {
-        XERCES_CPP_NAMESPACE::XMLPlatformUtils::Terminate();
-    }
     std::string GivenSimpleMetadataXMLString()
     {
         std::ostringstream stream;
@@ -239,6 +231,104 @@ TEST_F(MetadataTest, MetadataInMemoryConstruction)
     auto xml = GivenSimpleMetadataXMLString();
     auto testObject = App::Metadata(std::string {xml});
     AssertMetadataMatches(testObject);
+}
+
+TEST_F(MetadataTest, MetadataAcceptsLegacyFormatIntegerSyntax)
+{
+    for (const std::string format : {"+1", " 1 "}) {
+        const std::string xml = "<package format='" + format + "'><name>Test</name></package>";
+        App::Metadata metadata(xml);
+        EXPECT_EQ(metadata.name(), "Test");
+    }
+
+    EXPECT_THROW(App::Metadata {std::string {"<package format='1junk'/>"}}, Base::XMLBaseException);
+}
+
+TEST_F(MetadataTest, MetadataTreeOwnership)
+{
+    const std::string xml = "<package format='1'><description><![CDATA[A <description> & "
+                            "more]]></description></package>";
+    App::Metadata metadata(xml);
+    EXPECT_EQ(metadata.description(), "A <description> & more");
+    ASSERT_NE(metadata.dom(), nullptr);
+    EXPECT_EQ(metadata.dom()->tag, "package");
+
+    App::Metadata copy(metadata);
+    EXPECT_EQ(copy.dom(), metadata.dom());
+}
+
+TEST_F(MetadataTest, MetadataElementConstructionIsBorrowed)
+{
+    const auto element = Base::ParseXMLBytes("<item><name>Content</name></item>");
+    App::Metadata metadata(element.get(), 1);
+
+    EXPECT_EQ(metadata.name(), "Content");
+    EXPECT_EQ(metadata.dom(), nullptr);
+}
+
+TEST_F(MetadataTest, MetadataWriteRoundTrip)
+{
+    App::Metadata metadata;
+    metadata.setName("Test & Addon");
+    metadata.setType("Workbench");
+    metadata.setDescription("A description with <markup> & text");
+    metadata.setVersion(App::Meta::Version(1, 2, 3, "beta"));
+    metadata.setDate("2026-12-23");
+    metadata.addMaintainer(App::Meta::Contact("A & B", "maintainer@example.com"));
+
+    App::Meta::Dependency dependency("OtherPackage");
+    dependency.optional = false;
+    dependency.dependencyType = App::Meta::DependencyType::addon;
+    metadata.addDepend(dependency);
+
+    App::Meta::GenericMetadata generic {"Generic & text"};
+    generic.attributes["key"] = "A & B";
+    metadata.addGenericMetadata("custom", generic);
+
+    App::Metadata content;
+    content.setName("Content item");
+    metadata.addContentItem("item", content);
+
+    const std::filesystem::path path = Base::FileInfo::getTempFileName();
+    metadata.write(path);
+    App::Metadata restored(path);
+    std::filesystem::remove(path);
+
+    EXPECT_EQ(restored.name(), "Test & Addon");
+    EXPECT_EQ(restored.type(), "Workbench");
+    EXPECT_EQ(restored.description(), "A description with <markup> & text");
+    EXPECT_EQ(restored.version(), App::Meta::Version(1, 2, 3, "beta"));
+    EXPECT_EQ(restored.date(), "2026-12-23");
+    ASSERT_EQ(restored.maintainer().size(), 1);
+    EXPECT_EQ(restored.maintainer()[0].name, "A & B");
+    ASSERT_EQ(restored.depend().size(), 1);
+    EXPECT_FALSE(restored.depend()[0].optional);
+    EXPECT_EQ(restored.depend()[0].dependencyType, App::Meta::DependencyType::addon);
+
+    const auto genericItems = restored["custom"];
+    ASSERT_EQ(genericItems.size(), 1);
+    EXPECT_EQ(genericItems[0].contents, "Generic & text");
+    EXPECT_EQ(genericItems[0].attributes.at("key"), "A & B");
+
+    const auto contentItems = restored.content();
+    ASSERT_EQ(contentItems.size(), 1);
+    EXPECT_EQ(contentItems.begin()->second.name(), "Content item");
+
+    ASSERT_NE(restored.dom(), nullptr);
+    constexpr std::string_view namespaceURI = "https://wiki.freecad.org/Package_Metadata";
+    EXPECT_EQ(restored.dom()->namespaceURI, namespaceURI);
+    for (const auto& child : restored.dom()->children) {
+        EXPECT_EQ(child->namespaceURI, namespaceURI);
+    }
+}
+
+TEST_F(MetadataTest, MetadataRejectsInvalidUtf8)
+{
+    std::string xml = "<package format='1'><name>";
+    xml += "\xFF";
+    xml += "</name></package>";
+
+    EXPECT_THROW(App::Metadata {xml}, Base::XMLBaseException);
 }
 
 TEST_F(MetadataTest, MetadataRejectsExternalEntity)

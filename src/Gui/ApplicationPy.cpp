@@ -39,8 +39,6 @@
 #include <Inventor/actions/SoGetPrimitiveCountAction.h>
 #include <Inventor/nodekits/SoNodeKit.h>
 #include <Inventor/nodes/SoSeparator.h>
-#include <xercesc/util/TranscodingException.hpp>
-#include <xercesc/util/XMLString.hpp>
 
 #include <boost/regex.hpp>
 #include <thread>
@@ -1132,17 +1130,6 @@ PyObject* ApplicationPy::sActivateWorkbench(PyObject* /*self*/, PyObject* args)
         std::stringstream err;
         err << psKey << ": " << e.what();
         PyErr_SetString(e.getPyExceptionType(), err.str().c_str());
-        return nullptr;
-    }
-    catch (const XERCES_CPP_NAMESPACE::TranscodingException& e) {
-        std::stringstream err;
-        char* pMsg = XERCES_CPP_NAMESPACE::XMLString::transcode(e.getMessage());
-        err << "Transcoding exception in Xerces-c:\n\n"
-            << "Transcoding exception raised in activateWorkbench.\n"
-            << "Check if your user configuration file is valid.\n"
-            << "  Exception message:" << pMsg;
-        XERCES_CPP_NAMESPACE::XMLString::release(&pMsg);
-        PyErr_SetString(PyExc_RuntimeError, err.str().c_str());
         return nullptr;
     }
     catch (...) {

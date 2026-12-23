@@ -43,6 +43,18 @@ protected:
     {
         return {"Body"};
     }
+    std::string fileWithDocumentXml(const std::string& xml)
+    {
+        const std::string project = Base::FileInfo::getTempFileName() + ".FCStd";
+        zipios::ZipOutputStream stream(project);
+        stream.putNextEntry("Document.xml");
+        stream << xml;
+        stream.closeEntry();
+        stream.close();
+
+        craftedFiles = {project};
+        return project;
+    }
     std::string fileWithExternalDtd(const std::string& body)
     {
         const std::filesystem::path dtd = Base::FileInfo::getTempFileName();
@@ -50,14 +62,10 @@ protected:
         const std::string path = dtd.generic_string();
         const std::string url = (path.starts_with('/') ? "file://" : "file:///") + path;
 
-        const std::string project = Base::FileInfo::getTempFileName() + ".FCStd";
-        zipios::ZipOutputStream stream(project);
-        stream.putNextEntry("Document.xml");
-        stream << R"(<!DOCTYPE Document SYSTEM ")" << url << R"(">)" << body;
-        stream.closeEntry();
-        stream.close();
-
-        craftedFiles = {dtd, project};
+        const std::string project = fileWithDocumentXml(
+            R"(<!DOCTYPE Document SYSTEM ")" + url + R"(">)" + body
+        );
+        craftedFiles.push_back(dtd);
         return project;
     }
     Base::Type getInventorId() const
@@ -113,6 +121,57 @@ TEST_F(ProjectFileTest, getMetadata)
     EXPECT_EQ(std::string("https://en.wikipedia.org/wiki/Public_domain"), metadata.licenseURL);
     EXPECT_EQ(std::string("0.22R36329 (Git)"), metadata.programVersion);
     EXPECT_EQ(std::string("6847155d-dcc3-4dea-92c9-c4d32d6a3055"), metadata.uuid);
+}
+
+TEST_F(ProjectFileTest, getMetadataWithoutLoadingDocument)
+{
+    App::ProjectFile proj(fileName());
+    const auto metadata = proj.getMetadata();
+    EXPECT_EQ(metadata.comment, "No comment");
+    EXPECT_EQ(metadata.label, "ProjectTest");
+    // The legacy metadata-only path reads String properties, while Uid uses a Uuid element.
+    EXPECT_TRUE(metadata.uuid.empty());
+}
+
+TEST_F(ProjectFileTest, traversesDescendantElements)
+{
+    const std::string xml = R"(<Document>
+<Properties><Wrapper><Property name="Label"><String value="Nested"/></Property></Wrapper></Properties>
+<Objects><Wrapper><Object type="App::InventorObject" name="Nested"/></Wrapper></Objects>
+<ObjectData><Object name="Nested"><Properties><Property name="File" type="App::PropertyFile">
+<Path file="nested.txt"/>
+</Property></Properties></Object></ObjectData>
+</Document>)";
+    App::ProjectFile proj(fileWithDocumentXml(xml));
+    EXPECT_EQ(proj.getMetadata().label, "Nested");
+    ASSERT_TRUE(proj.loadDocument());
+    EXPECT_EQ(proj.getMetadata().label, "Nested");
+
+    const auto objects = proj.getObjects();
+    ASSERT_EQ(objects.size(), 1);
+    EXPECT_EQ(objects.front().name, "Nested");
+    EXPECT_EQ(objects.front().type, getInventorId());
+    EXPECT_EQ(proj.getObjectsOfType(getInventorId()), std::list<std::string> {"Nested"});
+    EXPECT_EQ(proj.getTypeId("Nested"), getInventorId());
+
+    EXPECT_EQ(proj.getInputFiles("Nested"), std::list<std::string> {"nested.txt"});
+    const auto propertyFiles = proj.getPropertyFiles("Nested");
+    ASSERT_EQ(propertyFiles.size(), 1);
+    EXPECT_EQ(propertyFiles.front().file, "nested.txt");
+    EXPECT_EQ(propertyFiles.front().name, "File");
+    EXPECT_EQ(propertyFiles.front().type, Base::Type::fromName("App::PropertyFile"));
+}
+
+TEST_F(ProjectFileTest, repairsLegacyUtf8)
+{
+    std::string xml = R"(<Document><Properties><Property name="Label"><String value="Bad)";
+    xml.push_back(static_cast<char>(0xff));
+    xml += R"("/></Property></Properties><Objects/></Document>)";
+
+    App::ProjectFile proj(fileWithDocumentXml(xml));
+    EXPECT_EQ(proj.getMetadata().label, "Bad?");
+    ASSERT_TRUE(proj.loadDocument());
+    EXPECT_EQ(proj.getMetadata().label, "Bad?");
 }
 
 TEST_F(ProjectFileTest, loadDocumentRejectsExternalDtd)

@@ -47,7 +47,6 @@
 
 
 using namespace Gui;
-using namespace xercesc;
 namespace fs = std::filesystem;
 
 static std::filesystem::path getSavedPrefPacksPath()

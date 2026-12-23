@@ -8,33 +8,10 @@
 #include <Mod/Sketcher/App/Constraint.h>
 
 #include <gtest/gtest.h>
-#include <xercesc/util/PlatformUtils.hpp>
 #include <QTemporaryFile>
 
 #include <src/App/InitApplication.h>
 
-
-// Ensure Xerces is initialized before running tests which uses xml
-class XercesEnvironment: public ::testing::Environment
-{
-public:
-    void SetUp() override
-    {
-        try {
-            xercesc::XMLPlatformUtils::Initialize();
-        }
-        catch (const xercesc::XMLException& e) {
-            FAIL() << "Xerces init failed: " << xercesc::XMLString::transcode(e.getMessage());
-        }
-    }
-
-    void TearDown() override
-    {
-        xercesc::XMLPlatformUtils::Terminate();
-    }
-};
-
-::testing::Environment* const xercesEnv = ::testing::AddGlobalTestEnvironment(new XercesEnvironment);
 
 class ConstraintPointsAccess: public ::testing::Test
 {

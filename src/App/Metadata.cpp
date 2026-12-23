@@ -19,20 +19,14 @@
  *                                                                            *
  ******************************************************************************/
 
-#include <boost/core/ignore_unused.hpp>
 #include <memory>
 #include <sstream>
-
-#include <xercesc/framework/LocalFileFormatTarget.hpp>
-#include <xercesc/framework/LocalFileInputSource.hpp>
-#include <xercesc/framework/MemBufInputSource.hpp>
-#include <xercesc/sax/HandlerBase.hpp>
+#include <stdexcept>
 
 #include <FCConfig.h>
 
 #include "App/Application.h"
 #include "App/Expression.h"
-#include "Base/XMLTools.h"
 
 #include "Metadata.h"
 
@@ -54,59 +48,33 @@ directly. If you did not intend to use a system-defined macro
 #endif
 
 using namespace App;
-using namespace XERCES_CPP_NAMESPACE;
 namespace fs = std::filesystem;
 
-namespace MetadataInternal
+namespace
 {
-class XMLErrorHandler: public HandlerBase
+std::string metadataAttribute(const Base::XMLElement* element, const char* name)
 {
-    void warning(const SAXParseException& toCatch) override
-    {
-        // Don't deal with warnings at all
-        boost::ignore_unused(toCatch);
+    if (!element) {
+        return {};
     }
-
-    void error(const SAXParseException& toCatch) override
-    {
-        std::stringstream message;
-        message << "Error at file \"" << StrX(toCatch.getSystemId()) << "\", line "
-                << toCatch.getLineNumber() << ", column " << toCatch.getColumnNumber()
-                << "\n   Message: " << StrX(toCatch.getMessage()) << std::endl;
-        throw Base::XMLBaseException(message.str());
-    }
-
-    void fatalError(const SAXParseException& toCatch) override
-    {
-        std::stringstream message;
-        message << "Fatal error at file \"" << StrX(toCatch.getSystemId()) << "\", line "
-                << toCatch.getLineNumber() << ", column " << toCatch.getColumnNumber()
-                << "\n   Message: " << StrX(toCatch.getMessage()) << std::endl;
-        throw Base::XMLBaseException(message.str());
-    }
-};
-}  // namespace MetadataInternal
+    const auto it = element->attrs.find(name);
+    return it != element->attrs.end() ? it->second : std::string();
+}
+}  // namespace
 
 Metadata::Metadata(const fs::path& metadataFile)
     : _dom(nullptr)
 {
-#if defined(FC_OS_WIN32)
-    auto source =
-        LocalFileInputSource(reinterpret_cast<const XMLCh*>(metadataFile.wstring().c_str()));
-#else
-    auto source = LocalFileInputSource(XUTF8Str(metadataFile.string().c_str()).unicodeForm());
-#endif
-    loadFromInputSource(source);
+    loadFromTree(Base::ParseXMLFile(metadataFile));
 }
 
 Metadata::Metadata()
     : _dom(nullptr)
 {}
 
-Metadata::Metadata(const DOMNode* domNode, int format)
+Metadata::Metadata(const Base::XMLElement* element, int format)
     : _dom(nullptr)
 {
-    auto element = dynamic_cast<const DOMElement*>(domNode);
     if (element) {
         switch (format) {
             case 1:
@@ -122,39 +90,38 @@ Metadata::Metadata(const DOMNode* domNode, int format)
 App::Metadata::Metadata(const std::string& rawData)
     : _dom(nullptr)
 {
-    MemBufInputSource buffer(reinterpret_cast<const XMLByte*>(rawData.c_str()),
-                             rawData.size(),
-                             "raw data (in memory)");
-    loadFromInputSource(buffer);
+    loadFromTree(Base::ParseXMLBytes(rawData));
 }
 
-void Metadata::loadFromInputSource(const InputSource& source)
+void Metadata::loadFromTree(std::unique_ptr<Base::XMLElement> tree)
 {
-    // Any exception thrown by the XML code propagates out and prevents object creation
-    XMLPlatformUtils::Initialize();
-
-    _parser = std::make_shared<XercesDOMParser>();
-    _parser->setValidationScheme(XercesDOMParser::Val_Never);
-    _parser->setDoNamespaces(true);
-    XMLTools::disableEntities(*_parser);
-
-    auto errHandler = std::make_unique<MetadataInternal::XMLErrorHandler>();
-    _parser->setErrorHandler(errHandler.get());
-
-    _parser->parse(source);
-
-    auto doc = _parser->getDocument();
-    _dom = doc->getDocumentElement();
-
-    auto rootTagName = StrXUTF8(_dom->getTagName()).str;
-    if (rootTagName != "package") {
+    _dom = std::move(tree);
+    if (!_dom || _dom->tag != "package") {
         throw Base::XMLBaseException(
             "Malformed package.xml document: Root <package> group not found");
     }
-    auto formatVersion = XMLString::parseInt(_dom->getAttribute(XUTF8StrLiteral("format").unicodeForm()));
+
+    int formatVersion = 0;
+    if (const auto it = _dom->attrs.find("format"); it != _dom->attrs.end()) {
+        const auto& value = it->second;
+        try {
+            std::size_t parsed = 0;
+            formatVersion = std::stoi(value, &parsed);
+            if (value.find_first_not_of(" \t\r\n", parsed) != std::string::npos) {
+                formatVersion = 0;
+            }
+        }
+        catch (const std::invalid_argument&) {
+            formatVersion = 0;
+        }
+        catch (const std::out_of_range&) {
+            formatVersion = 0;
+        }
+    }
+
     switch (formatVersion) {
         case 1:
-            parseVersion1(_dom);
+            parseVersion1(_dom.get());
             break;
         default:
             throw Base::XMLBaseException(
@@ -279,9 +246,9 @@ std::vector<Meta::GenericMetadata> Metadata::operator[](const std::string& tag) 
     return returnValue;
 }
 
-XERCES_CPP_NAMESPACE::DOMElement* Metadata::dom() const
+Base::XMLElement* Metadata::dom() const
 {
-    return _dom;
+    return _dom.get();
 }
 
 void Metadata::setName(const std::string& name)
@@ -526,41 +493,42 @@ void Metadata::clearFile()
 }
 
 
-DOMElement* appendSimpleXMLNode(DOMElement* baseNode,
-                                const std::string& nodeName,
-                                const std::string& nodeContents)
+Base::XMLElement* appendSimpleXMLNode(
+    Base::XMLElement* baseNode,
+    const std::string& nodeName,
+    const std::string& nodeContents
+)
 {
     // For convenience (and brevity of final output) don't create nodes that don't have contents
     if (nodeContents.empty()) {
         return nullptr;
     }
-    auto doc = baseNode->getOwnerDocument();
-    DOMElement* namedElement = doc->createElement(XUTF8Str(nodeName.c_str()).unicodeForm());
-    baseNode->appendChild(namedElement);
-    DOMText* namedNode = doc->createTextNode(XUTF8Str(nodeContents.c_str()).unicodeForm());
-    namedElement->appendChild(namedNode);
-    return namedElement;
+
+    auto child = std::make_unique<Base::XMLElement>();
+    child->tag = nodeName;
+    child->namespaceURI = baseNode->namespaceURI;
+    child->content = nodeContents;
+    auto* result = child.get();
+    baseNode->children.push_back(std::move(child));
+    return result;
 }
 
-void addAttribute(DOMElement* node, const std::string& key, const std::string& value)
+void addAttribute(Base::XMLElement* node, const std::string& key, const std::string& value)
 {
-    if (value.empty()) {
+    if (!node || value.empty()) {
         return;
     }
-    node->setAttribute(XUTF8Str(key.c_str()).unicodeForm(), XUTF8Str(value.c_str()).unicodeForm());
+    node->attrs[key] = value;
 }
 
-void addAttribute(DOMElement* node, const std::string& key, bool value)
+void addAttribute(Base::XMLElement* node, const std::string& key, bool value)
 {
-    if (value) {
-        node->setAttribute(XUTF8Str(key.c_str()).unicodeForm(), XUTF8StrLiteral("True").unicodeForm());
-    }
-    else {
-        node->setAttribute(XUTF8Str(key.c_str()).unicodeForm(), XUTF8StrLiteral("False").unicodeForm());
+    if (node) {
+        node->attrs[key] = value ? "True" : "False";
     }
 }
 
-void addAttribute(DOMElement* node, const std::string& key, Meta::DependencyType value)
+void addAttribute(Base::XMLElement* node, const std::string& key, Meta::DependencyType value)
 {
     // Someday we should be able to change this to use reflection, but it's not yet
     // available (using C++17)
@@ -579,11 +547,12 @@ void addAttribute(DOMElement* node, const std::string& key, Meta::DependencyType
             stringified = "python";
             break;
     }
-    node->setAttribute(XUTF8Str(key.c_str()).unicodeForm(),
-                       XUTF8Str(stringified.c_str()).unicodeForm());
+    if (node) {
+        node->attrs[key] = stringified;
+    }
 }
 
-void addDependencyNode(DOMElement* root, const std::string& name, const Meta::Dependency& depend)
+void addDependencyNode(Base::XMLElement* root, const std::string& name, const Meta::Dependency& depend)
 {
     auto element = appendSimpleXMLNode(root, name, depend.package);
     if (element) {
@@ -600,57 +569,13 @@ void addDependencyNode(DOMElement* root, const std::string& name, const Meta::De
 
 void Metadata::write(const fs::path& file) const
 {
-    DOMImplementation* impl =
-        DOMImplementationRegistry::getDOMImplementation(XUTF8StrLiteral("Core LS").unicodeForm());
+    Base::XMLElement root;
+    root.tag = "package";
+    root.namespaceURI = "https://wiki.freecad.org/Package_Metadata";
+    root.attrs["format"] = "1";
 
-    DOMDocument* doc = impl->createDocument(nullptr, XUTF8StrLiteral("package").unicodeForm(), nullptr);
-    DOMElement* root = doc->getDocumentElement();
-    root->setAttribute(XUTF8StrLiteral("format").unicodeForm(), XUTF8StrLiteral("1").unicodeForm());
-    root->setAttribute(XUTF8StrLiteral("xmlns").unicodeForm(),
-                       XUTF8StrLiteral("https://wiki.freecad.org/Package_Metadata").unicodeForm());
-
-    appendToElement(root);
-
-    DOMLSSerializer* theSerializer = ((DOMImplementationLS*)impl)->createLSSerializer();
-    DOMConfiguration* config = theSerializer->getDomConfig();
-    if (config->canSetParameter(XMLUni::fgDOMWRTFormatPrettyPrint, true)) {
-        config->setParameter(XMLUni::fgDOMWRTFormatPrettyPrint, true);
-    }
-
-    // set feature if the serializer supports the feature/mode
-    if (config->canSetParameter(XMLUni::fgDOMWRTSplitCdataSections, true)) {
-        config->setParameter(XMLUni::fgDOMWRTSplitCdataSections, true);
-    }
-
-    if (config->canSetParameter(XMLUni::fgDOMWRTDiscardDefaultContent, true)) {
-        config->setParameter(XMLUni::fgDOMWRTDiscardDefaultContent, true);
-    }
-
-    try {
-        XMLFormatTarget* myFormTarget = new LocalFileFormatTarget(file.string().c_str());
-        DOMLSOutput* theOutput = ((DOMImplementationLS*)impl)->createLSOutput();
-
-        theOutput->setByteStream(myFormTarget);
-        theSerializer->write(doc, theOutput);
-
-        theOutput->release();
-        theSerializer->release();
-        delete myFormTarget;
-    }
-    catch (const XMLException& toCatch) {
-        char* message = XMLString::transcode(toCatch.getMessage());
-        std::string what = message;
-        XMLString::release(&message);
-        throw Base::XMLBaseException(what);
-    }
-    catch (const DOMException& toCatch) {
-        char* message = XMLString::transcode(toCatch.getMessage());
-        std::string what = message;
-        XMLString::release(&message);
-        throw Base::XMLBaseException(what);
-    }
-
-    doc->release();
+    appendToElement(&root);
+    Base::SaveXMLToFile(file, root);
 }
 
 bool Metadata::satisfies(const Meta::Dependency& dep)
@@ -732,7 +657,7 @@ bool Metadata::supportsCurrentFreeCAD() const
     return true;
 }
 
-void Metadata::appendToElement(DOMElement* root) const
+void Metadata::appendToElement(Base::XMLElement* root) const
 {
     appendSimpleXMLNode(root, "name", _name);
     appendSimpleXMLNode(root, "type", _type);
@@ -844,47 +769,44 @@ void Metadata::appendToElement(DOMElement* root) const
     }
 
     if (!_content.empty()) {
-        auto doc = root->getOwnerDocument();
-        DOMElement* contentRootElement = doc->createElement(XUTF8StrLiteral("content").unicodeForm());
-        root->appendChild(contentRootElement);
+        auto contentRoot = std::make_unique<Base::XMLElement>();
+        contentRoot->tag = "content";
+        contentRoot->namespaceURI = root->namespaceURI;
+        auto* contentRootElement = contentRoot.get();
+        root->children.push_back(std::move(contentRoot));
+
         for (const auto& content : _content) {
-            DOMElement* contentElement =
-                doc->createElement(XUTF8Str(content.first.c_str()).unicodeForm());
-            contentRootElement->appendChild(contentElement);
-            content.second.appendToElement(contentElement);
+            auto contentElement = std::make_unique<Base::XMLElement>();
+            contentElement->tag = content.first;
+            contentElement->namespaceURI = root->namespaceURI;
+            auto* element = contentElement.get();
+            contentRootElement->children.push_back(std::move(contentElement));
+            content.second.appendToElement(element);
         }
     }
 }
 
 
-void Metadata::parseVersion1(const DOMNode* startNode)
+void Metadata::parseVersion1(const Base::XMLElement* startNode)
 {
-    auto children = startNode->getChildNodes();
-
-    for (XMLSize_t i = 0; i < children->getLength(); ++i) {
-        auto child = children->item(i);
-        auto element = dynamic_cast<const DOMElement*>(child);
-        if (!element) {
-            continue;
-        }
-
-        auto tag = element->getNodeName();
-        auto tagString = StrXUTF8(tag).str;
+    for (const auto& child : startNode->children) {
+        const auto* element = child.get();
+        const auto& tagString = element->tag;
 
         if (tagString == "name") {
-            _name = StrXUTF8(element->getTextContent()).str;
+            _name = element->content;
         }
         else if (tagString == "type") {
-            _type = StrXUTF8(element->getTextContent()).str;
+            _type = element->content;
         }
         else if (tagString == "version") {
-            _version = Meta::Version(StrXUTF8(element->getTextContent()).str);
+            _version = Meta::Version(element->content);
         }
         else if (tagString == "date") {
-            _date = StrXUTF8(element->getTextContent()).str;
+            _date = element->content;
         }
         else if (tagString == "description") {
-            _description = StrXUTF8(element->getTextContent()).str;
+            _description = element->content;
         }
         else if (tagString == "maintainer") {
             _maintainer.emplace_back(element);
@@ -893,13 +815,13 @@ void Metadata::parseVersion1(const DOMNode* startNode)
             _license.emplace_back(element);
         }
         else if (tagString == "freecadmin") {
-            _freecadmin = Meta::Version(StrXUTF8(element->getTextContent()).str);
+            _freecadmin = Meta::Version(element->content);
         }
         else if (tagString == "freecadmax") {
-            _freecadmax = Meta::Version(StrXUTF8(element->getTextContent()).str);
+            _freecadmax = Meta::Version(element->content);
         }
         else if (tagString == "pythonmin") {
-            _pythonmin = Meta::Version(StrXUTF8(element->getTextContent()).str);
+            _pythonmin = Meta::Version(element->content);
         }
         else if (tagString == "url") {
             _url.emplace_back(element);
@@ -917,31 +839,31 @@ void Metadata::parseVersion1(const DOMNode* startNode)
             _replace.emplace_back(element);
         }
         else if (tagString == "tag") {
-            _tag.emplace_back(StrXUTF8(element->getTextContent()).str);
+            _tag.emplace_back(element->content);
         }
         else if (tagString == "file") {
-            _file.emplace_back(StrXUTF8(element->getTextContent()).str);
+            _file.emplace_back(element->content);
         }
         else if (tagString == "classname") {
-            _classname = StrXUTF8(element->getTextContent()).str;
+            _classname = element->content;
         }
         else if (tagString == "subdirectory") {
-            _subdirectory = StrXUTF8(element->getTextContent()).str;
+            _subdirectory = element->content;
         }
         else if (tagString == "icon") {
-            _icon = fs::path(StrXUTF8(element->getTextContent()).str);
+            _icon = fs::path(element->content);
         }
         else if (tagString == "content") {
             parseContentNodeVersion1(element);  // Recursive call
         }
         else {
-            // If none of this node's nodeChildren have nodeChildren of their own, it is a simple
-            // element and we can handle it as a GenericMetadata object
-            auto nodeChildren = element->getChildNodes();
+            // Preserve the existing generic-metadata eligibility rule: a child with its own
+            // content or children prevents the parent from being treated as generic metadata.
             bool hasGrandchildren = false;
-            for (XMLSize_t j = 0; j < nodeChildren->getLength() && !hasGrandchildren; ++j) {
-                if (nodeChildren->item(j)->getChildNodes()->getLength() > 0) {
+            for (const auto& grandchild : element->children) {
+                if (!grandchild->content.empty() || !grandchild->children.empty()) {
                     hasGrandchildren = true;
+                    break;
                 }
             }
             if (!hasGrandchildren) {
@@ -951,15 +873,10 @@ void Metadata::parseVersion1(const DOMNode* startNode)
     }
 }
 
-void Metadata::parseContentNodeVersion1(const DOMElement* contentNode)
+void Metadata::parseContentNodeVersion1(const Base::XMLElement* contentNode)
 {
-    auto children = contentNode->getChildNodes();
-    for (XMLSize_t i = 0; i < children->getLength(); ++i) {
-        auto child = dynamic_cast<const DOMElement*>(children->item(i));
-        if (child) {
-            auto tag = StrXUTF8(child->getTagName()).str;
-            _content.insert(std::make_pair(tag, Metadata(child, 1)));
-        }
+    for (const auto& child : contentNode->children) {
+        _content.insert(std::make_pair(child->tag, Metadata(child.get(), 1)));
     }
 }
 
@@ -970,14 +887,13 @@ Meta::Contact::Contact(std::string name, std::string email)
     // This has to be provided manually since we have another constructor
 }
 
-Meta::Contact::Contact(const XERCES_CPP_NAMESPACE::DOMElement* elem)
+Meta::Contact::Contact(const Base::XMLElement* elem)
 {
     if (!elem) {
         return;
     }
-    auto emailAttribute = elem->getAttribute(XUTF8StrLiteral("email").unicodeForm());
-    name = StrXUTF8(elem->getTextContent()).str;
-    email = StrXUTF8(emailAttribute).str;
+    name = elem->content;
+    email = metadataAttribute(elem, "email");
 }
 
 bool App::Meta::Contact::operator==(const Contact& rhs) const
@@ -992,16 +908,13 @@ Meta::License::License(std::string name, fs::path file)
     // This has to be provided manually since we have another constructor
 }
 
-Meta::License::License(const XERCES_CPP_NAMESPACE::DOMElement* elem)
+Meta::License::License(const Base::XMLElement* elem)
 {
     if (!elem) {
         return;
     }
-    auto fileAttribute = elem->getAttribute(XUTF8StrLiteral("file").unicodeForm());
-    if (XMLString::stringLen(fileAttribute) > 0) {
-        file = fs::path(StrXUTF8(fileAttribute).str);
-    }
-    name = StrXUTF8(elem->getTextContent()).str;
+    file = fs::path(metadataAttribute(elem, "file"));
+    name = elem->content;
 }
 
 bool App::Meta::License::operator==(const License& rhs) const
@@ -1021,12 +934,12 @@ Meta::Url::Url(std::string location, UrlType type)
     // This has to be provided manually since we have another constructor
 }
 
-Meta::Url::Url(const XERCES_CPP_NAMESPACE::DOMElement* elem)
+Meta::Url::Url(const Base::XMLElement* elem)
 {
     if (!elem) {
         return;
     }
-    auto typeAttribute = StrXUTF8(elem->getAttribute(XUTF8StrLiteral("type").unicodeForm())).str;
+    const auto typeAttribute = metadataAttribute(elem, "type");
     if (typeAttribute.empty() || typeAttribute == "website") {
         type = UrlType::website;
     }
@@ -1050,9 +963,9 @@ Meta::Url::Url(const XERCES_CPP_NAMESPACE::DOMElement* elem)
     }
 
     if (type == UrlType::repository) {
-        branch = StrXUTF8(elem->getAttribute(XUTF8StrLiteral("branch").unicodeForm())).str;
+        branch = metadataAttribute(elem, "branch");
     }
-    location = StrXUTF8(elem->getTextContent()).str;
+    location = elem->content;
 }
 
 bool App::Meta::Url::operator==(const Url& rhs) const
@@ -1074,15 +987,15 @@ App::Meta::Dependency::Dependency(std::string pkg)
     , dependencyType(App::Meta::DependencyType::automatic)
 {}
 
-Meta::Dependency::Dependency(const XERCES_CPP_NAMESPACE::DOMElement* elem)
+Meta::Dependency::Dependency(const Base::XMLElement* elem)
 {
-    version_lt = StrXUTF8(elem->getAttribute(XUTF8StrLiteral("version_lt").unicodeForm())).str;
-    version_lte = StrXUTF8(elem->getAttribute(XUTF8StrLiteral("version_lte").unicodeForm())).str;
-    version_eq = StrXUTF8(elem->getAttribute(XUTF8StrLiteral("version_eq").unicodeForm())).str;
-    version_gte = StrXUTF8(elem->getAttribute(XUTF8StrLiteral("version_gte").unicodeForm())).str;
-    version_gt = StrXUTF8(elem->getAttribute(XUTF8StrLiteral("version_gt").unicodeForm())).str;
-    condition = StrXUTF8(elem->getAttribute(XUTF8StrLiteral("condition").unicodeForm())).str;
-    std::string opt_string = StrXUTF8(elem->getAttribute(XUTF8StrLiteral("optional").unicodeForm())).str;
+    version_lt = metadataAttribute(elem, "version_lt");
+    version_lte = metadataAttribute(elem, "version_lte");
+    version_eq = metadataAttribute(elem, "version_eq");
+    version_gte = metadataAttribute(elem, "version_gte");
+    version_gt = metadataAttribute(elem, "version_gt");
+    condition = metadataAttribute(elem, "condition");
+    std::string opt_string = metadataAttribute(elem, "optional");
     if (opt_string == "true"
         || opt_string == "True") {  // Support Python capitalization in this one case...
         optional = true;
@@ -1090,7 +1003,7 @@ Meta::Dependency::Dependency(const XERCES_CPP_NAMESPACE::DOMElement* elem)
     else {
         optional = false;
     }
-    std::string type_string = StrXUTF8(elem->getAttribute(XUTF8StrLiteral("type").unicodeForm())).str;
+    std::string type_string = metadataAttribute(elem, "type");
     if (type_string == "automatic" || type_string.empty()) {
         dependencyType = Meta::DependencyType::automatic;
     }
@@ -1108,7 +1021,7 @@ Meta::Dependency::Dependency(const XERCES_CPP_NAMESPACE::DOMElement* elem)
         throw Base::XMLBaseException(message);
     }
 
-    package = StrXUTF8(elem->getTextContent()).str;
+    package = elem->content;
 }
 
 bool App::Meta::Dependency::operator==(const Dependency& rhs) const
@@ -1196,14 +1109,10 @@ bool Meta::Version::operator!=(const Version& rhs) const
         != std::tie(rhs.major, rhs.minor, rhs.patch, rhs.suffix);
 }
 
-Meta::GenericMetadata::GenericMetadata(const XERCES_CPP_NAMESPACE::DOMElement* elem)
+Meta::GenericMetadata::GenericMetadata(const Base::XMLElement* elem)
 {
-    contents = StrXUTF8(elem->getTextContent()).str;
-    for (XMLSize_t i = 0; i < elem->getAttributes()->getLength(); ++i) {
-        auto attr = elem->getAttributes()->item(i);
-        attributes.insert(std::make_pair(StrXUTF8(attr->getNodeName()).str,
-                                         StrXUTF8(attr->getTextContent()).str));
-    }
+    contents = elem->content;
+    attributes = elem->attrs;
 }
 
 App::Meta::GenericMetadata::GenericMetadata(std::string contents)

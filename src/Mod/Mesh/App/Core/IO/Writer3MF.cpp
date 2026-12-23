@@ -29,7 +29,7 @@
 #include "Core/Evaluation.h"
 #include "Core/MeshKernel.h"
 #include <Base/Tools.h>
-#include <Base/XMLTools.h>
+#include <Base/XMLParser.h>
 
 #include "Writer3MF.h"
 
@@ -124,7 +124,7 @@ bool Writer3MF::SaveObject(std::ostream& str, int id, const MeshKernel& mesh, co
 
     str << Base::blanks(2) << "<object id=\"" << id << "\" type=\"" << GetType(mesh) << "\"";
     if (!name.empty()) {
-        str << " name=\"" << XMLTools::escapeXml(name) << "\"";
+        str << " name=\"" << Base::EscapeXML(name) << "\"";
     }
     str << ">\n";
     str << Base::blanks(3) << "<mesh>\n";

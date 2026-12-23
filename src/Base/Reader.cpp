@@ -22,26 +22,22 @@
  *                                                                         *
  ***************************************************************************/
 
-#include <map>
-#include <vector>
+#include <cstring>
 #include <iostream>
-#include <string>
-#include <xercesc/sax2/XMLReaderFactory.hpp>
-#include <xercesc/sax2/Attributes.hpp>
-#include <xercesc/util/XMLUni.hpp>
-
 #include <locale>
+#include <map>
+#include <string>
+#include <vector>
 
 #include "Reader.h"
 #include "Base64.h"
 #include "Base64Filter.h"
 #include "Console.h"
 #include "Exception.h"
-#include "InputSource.h"
 #include "Persistence.h"
 #include "Sequencer.h"
 #include "Stream.h"
-#include "XMLTools.h"
+#include "XMLParser.h"
 
 #ifdef _MSC_VER
 # include <zipios++/zipios-config.h>
@@ -50,7 +46,6 @@
 #include <boost/iostreams/filtering_stream.hpp>
 
 using namespace std;
-using namespace XERCES_CPP_NAMESPACE;
 
 
 // ---------------------------------------------------------------------------
@@ -62,44 +57,27 @@ Base::XMLReader::XMLReader(const char* FileName, std::istream& str)
 {
     str.imbue(std::locale::classic());
 
-    // create the parser
-    parser = XMLReaderFactory::createXMLReader();  // NOLINT
-
-    parser->setContentHandler(this);
-    parser->setLexicalHandler(this);
-    parser->setErrorHandler(this);
-    parser->setFeature(XMLUni::fgXercesDisableDefaultEntityResolution, true);
-    parser->setFeature(XMLUni::fgXercesLoadExternalDTD, false);
-
     try {
-        StdInputSource file(str, _File.filePath().c_str());
-        _valid = parser->parseFirst(file, token);
-    }
-    catch (const XMLException& toCatch) {
-        char* message = XMLString::transcode(toCatch.getMessage());
-        cerr << "Exception message is: \n" << message << "\n";
-        XMLString::release(&message);
-    }
-    catch (const SAXParseException& toCatch) {
-        char* message = XMLString::transcode(toCatch.getMessage());
-        cerr << "Exception message is: \n" << message << "\n";
-        XMLString::release(&message);
+        // FCStd readers historically accepted malformed UTF-8 after replacing bad bytes.
+        Document = Base::ParseXMLStream(str, Base::XMLParseMode::LegacyUTF8);
+        _valid = Document != nullptr;
+        if (_valid) {
+            ReadType = StartDocument;
+        }
     }
     catch (const Base::Exception& toCatch) {
-        cerr << "Exception message is: \n" << toCatch.what() << "\n";
+        ParseError = _File.filePath() + ": " + toCatch.what();
+        cerr << "Exception message is: \n" << ParseError << "\n";
     }
 #ifndef FC_DEBUG
     catch (...) {
+        ParseError = _File.filePath() + ": Unexpected XML exception";
         cerr << "Unexpected Exception \n";
     }
 #endif
 }
 
-Base::XMLReader::~XMLReader()
-{
-    //  Delete the parser itself.  Must be done prior to calling Terminate, below.
-    delete parser;
-}
+Base::XMLReader::~XMLReader() = default;
 
 const char* Base::XMLReader::localName() const
 {
@@ -113,6 +91,17 @@ unsigned int Base::XMLReader::getAttributeCount() const
 
 namespace
 {
+std::map<std::string, std::string> readerAttributes(const Base::XMLElement& element)
+{
+    std::map<std::string, std::string> attributes;
+    for (const auto& [name, value] : element.attrs) {
+        if (name != "xmlns" && !name.starts_with("xmlns:")) {
+            attributes.emplace(name, value);
+        }
+    }
+    return attributes;
+}
+
 template<typename T>
 T readerCast(const char* value)
 {
@@ -199,29 +188,91 @@ bool Base::XMLReader::hasAttribute(const char* AttrName) const
     return AttrMap.find(AttrName) != AttrMap.end();
 }
 
+void Base::XMLReader::startElement(const Base::XMLElement& element)
+{
+    ++Level;
+    LocalName = element.localName();
+    AttrMap = readerAttributes(element);
+    ReadType = StartElement;
+    ElementStack.push_back(ElementFrame {&element});
+}
+
+void Base::XMLReader::startEndElement(const Base::XMLElement& element)
+{
+    LocalName = element.localName();
+    AttrMap = readerAttributes(element);
+    ReadType = StartEndElement;
+}
+
+void Base::XMLReader::endElement(const Base::XMLElement& element)
+{
+    --Level;
+    LocalName = element.localName();
+    ReadType = EndElement;
+}
+
 bool Base::XMLReader::read()
 {
+    if (Finished) {
+        return false;
+    }
+
     ReadType = None;
-
-    try {
-        parser->parseNext(token);
+    if (!_valid) {
+        if (!ParseError.empty()) {
+            throw Base::XMLParseException(ParseError);
+        }
+        return false;
     }
-    catch (const XMLException& toCatch) {
 
-        char* message = XMLString::transcode(toCatch.getMessage());
-        std::string what = message;
-        XMLString::release(&message);
-        throw Base::XMLBaseException(what);
+    if (!RootStarted) {
+        RootStarted = true;
+        if (Document->content.empty() && Document->children.empty()) {
+            startEndElement(*Document);
+        }
+        else {
+            startElement(*Document);
+        }
+        return true;
     }
-    catch (const SAXParseException& toCatch) {
 
-        char* message = XMLString::transcode(toCatch.getMessage());
-        std::string what = message;
-        XMLString::release(&message);
-        throw Base::XMLParseException(what);
+    if (ElementStack.empty()) {
+        Finished = true;
+        ReadType = EndDocument;
+        return true;
     }
-    catch (...) {
-        throw Base::XMLBaseException("Unexpected XML exception");
+
+    auto& frame = ElementStack.back();
+    if (!frame.contentEmitted) {
+        frame.contentEmitted = true;
+        if (!frame.element->content.empty()) {
+            Characters = frame.element->content;
+            if (CharacterOffset >= 0) {
+                CharacterOffset = 0;
+            }
+            ReadType = Chars;
+            return true;
+        }
+    }
+
+    if (frame.nextChild < frame.element->children.size()) {
+        const auto& child = *frame.element->children[frame.nextChild++];
+        if (child.content.empty() && child.children.empty()) {
+            // SAX reported an empty element's start and end in the same read.
+            startEndElement(child);
+        }
+        else {
+            startElement(child);
+        }
+        return true;
+    }
+
+    const auto* element = frame.element;
+    ElementStack.pop_back();
+    endElement(*element);
+    if (ElementStack.empty()) {
+        Finished = true;
+        ReadType = EndDocument;
     }
     return true;
 }
@@ -338,30 +389,32 @@ void Base::XMLReader::readCharacters(const char* filename, CharStreamFormat form
 
 std::streamsize Base::XMLReader::read(char_type* s, std::streamsize n)
 {
-
     char_type* buf = s;
     if (CharacterOffset < 0) {
         return -1;
     }
 
-    for (;;) {
+    while (n > 0) {
+        if (ReadType != Chars) {
+            CharacterOffset = -1;
+            break;
+        }
+
         std::streamsize copy_size = static_cast<std::streamsize>(Characters.size()) - CharacterOffset;
         if (n < copy_size) {
             copy_size = n;
         }
-        std::memcpy(s, Characters.c_str() + CharacterOffset, copy_size);
-        n -= copy_size;
-        s += copy_size;
-        CharacterOffset += copy_size;
+        if (copy_size > 0) {
+            std::memcpy(s, Characters.c_str() + CharacterOffset, copy_size);
+            n -= copy_size;
+            s += copy_size;
+            CharacterOffset += copy_size;
+        }
 
         if (!n) {
             break;
         }
-
-        if (ReadType == Chars) {
-            read();
-        }
-        else {
+        if (!read()) {
             CharacterOffset = -1;
             break;
         }
@@ -390,10 +443,7 @@ std::istream& Base::XMLReader::beginCharStream(CharStreamFormat format)
         throw Base::XMLParseException("recursive character stream");
     }
 
-    // TODO: An XML element can actually contain a mix of child elements and
-    // characters. So we should not actually demand 'StartElement' here. But
-    // with the current implementation of character stream, we cannot track
-    // child elements and character content at the same time.
+    // Character streams cover the current element's direct text and stop at a child boundary.
     if (ReadType == StartElement) {
         CharacterOffset = 0;
         read();
@@ -427,14 +477,30 @@ void Base::XMLReader::readBinFile(const char* filename)
         throw Base::FileException("XMLReader::readBinFile() Could not open file!");
     }
 
-    bool ok {};
-    do {
-        ok = read();
-        if (!ok) {
+    if (ReadType == StartEndElement) {
+        to.close();
+        return;
+    }
+
+    // Embedded binary payloads are a single base64 text/CDATA chunk. Keep the strict
+    // decoder used by the SAX reader rather than the lenient character-stream decoder.
+    Characters.clear();
+    while (read()) {
+        if (ReadType == Chars || ReadType == EndDocument) {
             break;
         }
-    } while (ReadType != EndCDATA);
+    }
 
+    // The tree combines formatting text around CDATA with the payload itself. Remove only
+    // surrounding XML whitespace; invalid bytes within the payload still stop strict decoding.
+    const auto first = Characters.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) {
+        Characters.clear();
+    }
+    else {
+        const auto last = Characters.find_last_not_of(" \t\r\n");
+        Characters = Characters.substr(first, last - first + 1);
+    }
     to << Base::base64_decode(Characters);
     to.close();
 }
@@ -554,125 +620,6 @@ bool Base::XMLReader::doNameMapping() const
 {
     return false;
 }
-
-// ---------------------------------------------------------------------------
-//  Base::XMLReader: Implementation of the SAX DocumentHandler interface
-// ---------------------------------------------------------------------------
-void Base::XMLReader::startDocument()
-{
-    ReadType = StartDocument;
-}
-
-void Base::XMLReader::endDocument()
-{
-    ReadType = EndDocument;
-}
-
-void Base::XMLReader::startElement(
-    const XMLCh* const /*uri*/,
-    const XMLCh* const localname,
-    const XMLCh* const /*qname*/,
-    const XERCES_CPP_NAMESPACE::Attributes& attrs
-)
-{
-    Level++;  // new scope
-    LocalName = StrX(localname).c_str();
-
-    // saving attributes of the current scope, delete all previously stored ones
-    AttrMap.clear();
-    for (unsigned int i = 0; i < attrs.getLength(); i++) {
-        AttrMap[StrX(attrs.getQName(i)).c_str()] = StrXUTF8(attrs.getValue(i)).c_str();
-    }
-
-    ReadType = StartElement;
-}
-
-void Base::XMLReader::endElement(const XMLCh* const /*uri*/, const XMLCh* const localname, const XMLCh* const /*qname*/)
-{
-    Level--;  // end of scope
-    LocalName = StrX(localname).c_str();
-
-    if (ReadType == StartElement) {
-        ReadType = StartEndElement;
-    }
-    else {
-        ReadType = EndElement;
-    }
-}
-
-void Base::XMLReader::startCDATA()
-{
-    ReadType = StartCDATA;
-}
-
-void Base::XMLReader::endCDATA()
-{
-    ReadType = EndCDATA;
-}
-
-void Base::XMLReader::startDTD(
-    const XMLCh* const /*name*/,
-    const XMLCh* const /*publicId*/,
-    const XMLCh* const /*systemId*/
-)
-{
-    // FreeCAD never writes a DTD, and an internal subset permits unbounded entity expansion.
-    throw Base::XMLParseException("Document type declarations are not supported");
-}
-
-void Base::XMLReader::characters(const XMLCh* const chars, const XMLSize_t length)
-{
-    Characters = StrX(chars).c_str();
-    ReadType = Chars;
-    CharacterCount += length;
-}
-
-void Base::XMLReader::ignorableWhitespace(const XMLCh* const /*chars*/, const XMLSize_t /*length*/)
-{
-    // fSpaceCount += length;
-}
-
-void Base::XMLReader::resetDocument()
-{
-    // fAttrCount = 0;
-    // fCharacterCount = 0;
-    // fElementCount = 0;
-    // fSpaceCount = 0;
-}
-
-
-// ---------------------------------------------------------------------------
-//  Base::XMLReader: Overrides of the SAX ErrorHandler interface
-// ---------------------------------------------------------------------------
-void Base::XMLReader::error(const XERCES_CPP_NAMESPACE::SAXParseException& e)
-{
-    // print some details to error output and throw an
-    // exception to abort the parsing
-    cerr << "Error at file " << StrX(e.getSystemId()) << ", line " << e.getLineNumber() << ", char "
-         << e.getColumnNumber() << endl;
-    throw e;
-}
-
-void Base::XMLReader::fatalError(const XERCES_CPP_NAMESPACE::SAXParseException& e)
-{
-    // print some details to error output and throw an
-    // exception to abort the parsing
-    cerr << "Fatal Error at file " << StrX(e.getSystemId()) << ", line " << e.getLineNumber()
-         << ", char " << e.getColumnNumber() << endl;
-    throw e;
-}
-
-void Base::XMLReader::warning(const XERCES_CPP_NAMESPACE::SAXParseException& e)
-{
-    // print some details to error output and throw an
-    // exception to abort the parsing
-    cerr << "Warning at file " << StrX(e.getSystemId()) << ", line " << e.getLineNumber()
-         << ", char " << e.getColumnNumber() << endl;
-    throw e;
-}
-
-void Base::XMLReader::resetErrors()
-{}
 
 bool Base::XMLReader::testStatus(ReaderStatus pos) const
 {

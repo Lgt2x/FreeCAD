@@ -61,7 +61,6 @@
 #include <Base/Writer.h>
 #include <Base/Profiler.h>
 #include <Base/Tools.h>
-#include <Base/XMLTools.h>
 #include <Base/Uuid.h>
 #include <Base/Sequencer.h>
 #include <Base/Stream.h>

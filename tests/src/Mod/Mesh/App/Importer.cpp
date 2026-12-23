@@ -8,17 +8,11 @@
 #include <Base/FileInfo.h>
 #include <Mod/Mesh/App/Core/IO/Reader3MF.h>
 #include <Mod/Mesh/App/Core/IO/ReaderOBJ.h>
-#include <xercesc/util/PlatformUtils.hpp>
 #include <zipios++/fcoll.h>
 #include <zipios++/zipoutputstream.h>
 
 class ImporterTest: public ::testing::Test
 {
-protected:
-    static void SetUpTestSuite()
-    {
-        XERCES_CPP_NAMESPACE::XMLPlatformUtils::Initialize();
-    }
 };
 
 // NOLINTBEGIN(cppcoreguidelines-*,readability-*)

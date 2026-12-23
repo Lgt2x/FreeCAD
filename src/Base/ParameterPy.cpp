@@ -25,9 +25,6 @@
 
 #include <FCConfig.h>
 
-#ifdef FC_OS_WIN32
-# include <xercesc/sax/SAXParseException.hpp>
-#endif
 #include <list>
 #include <sstream>
 #include <string>

@@ -26,15 +26,13 @@
 #include <sstream>
 #include <list>
 #include <map>
+#include <memory>
 #include <string>
-#include <xercesc/util/XercesDefs.hpp>
 
-namespace XERCES_CPP_NAMESPACE
+namespace Base
 {
-class DOMNode;
-class DOMElement;
-class DOMDocument;
-}  // namespace XERCES_CPP_NAMESPACE
+struct XMLElement;
+}  // namespace Base
 
 namespace App
 {
@@ -199,12 +197,16 @@ public:
 
 private:
     Metadata parseMetadata() const;
-    void findFiles(XERCES_CPP_NAMESPACE::DOMNode*, std::list<std::string>&) const;
-    void findFiles(XERCES_CPP_NAMESPACE::DOMNode*, std::list<PropertyFile>&) const;
+    void findFiles(const Base::XMLElement* node, std::list<std::string>&) const;
+    void findFiles(
+        const Base::XMLElement* node,
+        const Base::XMLElement* parent,
+        std::list<PropertyFile>&
+    ) const;
 
 private:
     std::string stdFile;
-    XERCES_CPP_NAMESPACE::DOMDocument* xmlDocument;
+    std::unique_ptr<Base::XMLElement> xmlDocument;
 };
 
 

@@ -20,24 +20,7 @@
  ******************************************************************************/
 
 
-
-#include <cassert>
-#include <xercesc/util/PlatformUtils.hpp>
-#include <xercesc/util/ParseException.hpp>
-#include <xercesc/util/XercesVersion.hpp>
-#include <xercesc/dom/DOM.hpp>
-#include <xercesc/dom/DOMImplementation.hpp>
-#include <xercesc/dom/DOMImplementationLS.hpp>
-#include <xercesc/framework/StdOutFormatTarget.hpp>
-#include <xercesc/framework/LocalFileFormatTarget.hpp>
-#include <xercesc/framework/LocalFileInputSource.hpp>
-#include <xercesc/parsers/XercesDOMParser.hpp>
-#include <xercesc/util/XMLUni.hpp>
-#include <xercesc/util/XMLUniDefs.hpp>
-#include <xercesc/util/XMLString.hpp>
-#include <xercesc/sax/ErrorHandler.hpp>
-#include <xercesc/sax/SAXParseException.hpp>
-#include <sstream>
+#include <vector>
 
 #include <zipios++/zipios-config.h>
 #include <zipios++/zipfile.h>
@@ -47,15 +30,17 @@
 
 #include "ProjectFile.h"
 #include "DocumentObject.h"
+#include "Property.h"
+#include "PropertyContainer.h"
+#include <Base/Exception.h>
 #include <Base/FileInfo.h>
-#include <Base/InputSource.h>
 #include <Base/Reader.h>
 #include <Base/Writer.h>
 #include <Base/Stream.h>
-#include <Base/XMLTools.h>
+#include <Base/Uuid.h>
+#include <Base/XMLParser.h>
 
 using namespace App;
-using namespace XERCES_CPP_NAMESPACE;
 
 namespace
 {
@@ -96,26 +81,78 @@ std::map<std::string, std::string> initMap()
     // clang-format on
 }
 
-std::string readValue(DOMNode* node)
+const std::string* attribute(const Base::XMLElement* element, const char* name)
 {
-    if (node->getNodeType() == DOMNode::ELEMENT_NODE) {
-        if (DOMElement* child =
-            static_cast<DOMElement*>(node)->getFirstElementChild()) {  // NOLINT
-            if (DOMNode* nameAttr =
-                child->getAttributes()->getNamedItem(XStrLiteral("value").unicodeForm())) {
-                std::string value = StrX(nameAttr->getNodeValue()).c_str();
-                return value;
-            }
+    if (!element) {
+        return nullptr;
+    }
+    const auto it = element->attrs.find(name);
+    return it != element->attrs.end() ? &it->second : nullptr;
+}
+
+std::string readValue(const Base::XMLElement* node)
+{
+    if (node && !node->children.empty()) {
+        if (const auto* value = attribute(node->children.front().get(), "value")) {
+            return *value;
         }
     }
 
     return {};
 }
 
+struct ElementRef
+{
+    const Base::XMLElement* element;
+    const Base::XMLElement* parent;
+};
+using ElementList = std::vector<ElementRef>;
+
+void collectDescendants(const Base::XMLElement* node, const char* tag, ElementList& elements)
+{
+    for (const auto& child : node->children) {
+        if (child->tag == tag) {
+            elements.push_back({child.get(), node});
+        }
+        collectDescendants(child.get(), tag, elements);
+    }
+}
+
+ElementList descendantElements(const Base::XMLElement* node, const char* tag)
+{
+    ElementList elements;
+    collectDescendants(node, tag, elements);
+    return elements;
+}
+
+ElementList documentElements(const Base::XMLElement* root, const char* tag)
+{
+    ElementList elements;
+    if (root->tag == tag) {
+        elements.push_back({root, nullptr});
+    }
+    collectDescendants(root, tag, elements);
+    return elements;
+}
+
+void setMetadata(ProjectFile::Metadata& metadata, const std::map<std::string, std::string>& propMap)
+{
+    metadata.comment = propMap.at("Comment");
+    metadata.company = propMap.at("Company");
+    metadata.createdBy = propMap.at("CreatedBy");
+    metadata.creationDate = propMap.at("CreationDate");
+    metadata.label = propMap.at("Label");
+    metadata.lastModifiedBy = propMap.at("LastModifiedBy");
+    metadata.lastModifiedDate = propMap.at("LastModifiedDate");
+    metadata.license = propMap.at("License");
+    metadata.licenseURL = propMap.at("LicenseURL");
+    metadata.uuid = propMap.at("Uid");
+}
+
 class DocumentMetadata
 {
 public:
-    explicit DocumentMetadata(XERCES_CPP_NAMESPACE::DOMDocument* xmlDocument)
+    explicit DocumentMetadata(const Base::XMLElement* xmlDocument)
         : xmlDocument {xmlDocument}
     {}
 
@@ -129,57 +166,30 @@ public:
         readProgramVersion();
 
         std::map<std::string, std::string> propMap = initMap();
-
-        if (auto doc = xmlDocument->getDocumentElement(); doc != nullptr) {
-            auto nodes = doc->getElementsByTagName(XStrLiteral("Properties").unicodeForm());
-            // There should only ever be 1 <Properties> node
-            if (auto node = nodes->item(0); node != nullptr) {
-                auto elem = static_cast<DOMElement*>(node);  // NOLINT
-                DOMNodeList* propList = elem->getElementsByTagName(XStrLiteral("Property").unicodeForm());
-                DOMNode* propNode = nullptr;
-                XMLSize_t i = 0;
-                while ((propNode = propList->item(i++)) != nullptr) {
-                    readProperty(propNode, propMap);
-                }
+        const auto nodes = descendantElements(xmlDocument, "Properties");
+        // There should only ever be 1 <Properties> node
+        if (!nodes.empty()) {
+            const auto propList = descendantElements(nodes.front().element, "Property");
+            for (const auto& propNode : propList) {
+                readProperty(propNode.element, propMap);
             }
         }
 
-        setMetadata(propMap);
+        setMetadata(metadata, propMap);
     }
 
 private:
     void readProgramVersion()
     {
-        if (auto doc = xmlDocument->getDocumentElement(); doc != nullptr) {
-            DOMNode* nameAttr =
-                doc->getAttributes()->getNamedItem(XStrLiteral("ProgramVersion").unicodeForm());
-            if (nameAttr) {
-                std::string value = StrX(nameAttr->getNodeValue()).c_str();
-                metadata.programVersion = value;
-            }
+        if (const auto* value = attribute(xmlDocument, "ProgramVersion")) {
+            metadata.programVersion = *value;
         }
     }
 
-    void setMetadata(const std::map<std::string, std::string>& propMap)
+    static void readProperty(const Base::XMLElement* propNode, std::map<std::string, std::string>& propMap)
     {
-        metadata.comment = propMap.at("Comment");
-        metadata.company = propMap.at("Company");
-        metadata.createdBy = propMap.at("CreatedBy");
-        metadata.creationDate = propMap.at("CreationDate");
-        metadata.label = propMap.at("Label");
-        metadata.lastModifiedBy = propMap.at("LastModifiedBy");
-        metadata.lastModifiedDate = propMap.at("LastModifiedDate");
-        metadata.license = propMap.at("License");
-        metadata.licenseURL = propMap.at("LicenseURL");
-        metadata.uuid = propMap.at("Uid");
-    }
-
-    static void readProperty(DOMNode* propNode, std::map<std::string, std::string>& propMap)
-    {
-        DOMNode* nameAttr = propNode->getAttributes()->getNamedItem(XStrLiteral("name").unicodeForm());
-        if (nameAttr) {
-            std::string name = StrX(nameAttr->getNodeValue()).c_str();
-            auto it = propMap.find(name);
+        if (const auto* name = attribute(propNode, "name")) {
+            auto it = propMap.find(*name);
             if (it != propMap.end()) {
                 it->second = readValue(propNode);
             }
@@ -187,69 +197,37 @@ private:
     }
 
 private:
-    XERCES_CPP_NAMESPACE::DOMDocument* xmlDocument;
+    const Base::XMLElement* xmlDocument;
     ProjectFile::Metadata metadata;
 };
 
-class MetaDataParser : public DOMLSParserFilter
+class MetadataParser
 {
-    ProjectFile::Metadata& metadata;
-    std::map<std::string, std::string> propMap;
-    std::string currentProperty;
-
 public:
-    explicit MetaDataParser(ProjectFile::Metadata& metadata)
-        : metadata{metadata}
+    explicit MetadataParser(ProjectFile::Metadata& metadata)
+        : metadata {metadata}
+        , propMap {initMap()}
+    {}
+
+    void readXML(const Base::XMLElement& root)
     {
-        propMap = initMap();
+        readElement(root, nullptr);
+        setMetadata(metadata, propMap);
     }
 
-    ~MetaDataParser() override
+private:
+    bool readElement(const Base::XMLElement& node, const Base::XMLElement* parent)
     {
-        setMetadata(propMap);
-    }
+        // This is the node after the 'Properties' element of the document.
+        if (node.tag == "Objects") {
+            return false;
+        }
 
-    void setMetadata(const std::map<std::string, std::string>& propMap)
-    {
-        metadata.comment = propMap.at("Comment");
-        metadata.company = propMap.at("Company");
-        metadata.createdBy = propMap.at("CreatedBy");
-        metadata.creationDate = propMap.at("CreationDate");
-        metadata.label = propMap.at("Label");
-        metadata.lastModifiedBy = propMap.at("LastModifiedBy");
-        metadata.lastModifiedDate = propMap.at("LastModifiedDate");
-        metadata.license = propMap.at("License");
-        metadata.licenseURL = propMap.at("LicenseURL");
-        metadata.uuid = propMap.at("Uid");
-    }
-
-    FilterAction acceptNode([[maybe_unused]]DOMNode* node) override
-    {
-        return DOMLSParserFilter::FILTER_ACCEPT;
-    }
-
-    FilterAction startElement(DOMElement* node) override
-    {
-        std::array property = {chLatin_P,
-                               chLatin_r,
-                               chLatin_o,
-                               chLatin_p,
-                               chLatin_e,
-                               chLatin_r,
-                               chLatin_t,
-                               chLatin_y,
-                               chNull};
-        if (XMLString::equals(node->getNodeName(), property.data())) {
-            std::array name = {chLatin_n,
-                               chLatin_a,
-                               chLatin_m,
-                               chLatin_e,
-                               chNull};
-            if (DOMAttr* attr = node->getAttributeNode(name.data())) {
-                std::string value = StrX(attr->getNodeValue()).c_str();
-                auto it = propMap.find(value);
+        if (node.tag == "Property") {
+            if (const auto* name = attribute(&node, "name")) {
+                auto it = propMap.find(*name);
                 if (it != propMap.end()) {
-                    currentProperty = value;
+                    currentProperty = *name;
                 }
                 else {
                     currentProperty.clear();
@@ -257,62 +235,38 @@ public:
             }
         }
 
-        std::array string = {chLatin_S,
-                             chLatin_t,
-                             chLatin_r,
-                             chLatin_i,
-                             chLatin_n,
-                             chLatin_g,
-                             chNull};
-        if (XMLString::equals(node->getNodeName(), string.data())) {
-            if (!currentProperty.empty()) {
-                propMap[currentProperty] = readValue(node->getParentNode());
-                currentProperty.clear();
+        if (node.tag == "String" && !currentProperty.empty()) {
+            propMap[currentProperty] = readValue(parent);
+            currentProperty.clear();
+        }
+
+        for (const auto& child : node.children) {
+            if (!readElement(*child, &node)) {
+                return false;
             }
         }
-
-        // This is the node after the 'Properties' element of the document
-        std::array Objects = {chLatin_O,
-                              chLatin_b,
-                              chLatin_j,
-                              chLatin_e,
-                              chLatin_c,
-                              chLatin_t,
-                              chLatin_s,
-                              chNull};
-        if (XMLString::equals(node->getNodeName(), Objects.data())) {
-            ThrowXML(ParseException,XMLExcepts::Parser_Parse1);
-        }
-
-        return DOMLSParserFilter::FILTER_ACCEPT;
+        return true;
     }
 
-    DOMNodeFilter::ShowType getWhatToShow() const override
-    {
-        return DOMNodeFilter::SHOW_ALL;
-    }
+private:
+    ProjectFile::Metadata& metadata;
+    std::map<std::string, std::string> propMap;
+    std::string currentProperty;
 };
 }  // namespace
 
-ProjectFile::ProjectFile()
-    : xmlDocument(nullptr)
-{}
+ProjectFile::ProjectFile() = default;
 
 ProjectFile::ProjectFile(std::string zipArchive)
     : stdFile(std::move(zipArchive))
-    , xmlDocument(nullptr)
 {}
 
-ProjectFile::~ProjectFile()
-{
-    delete xmlDocument;
-}
+ProjectFile::~ProjectFile() = default;
 
 void ProjectFile::setProjectFile(const std::string& zipArchive)
 {
     stdFile = zipArchive;
-    delete xmlDocument;
-    xmlDocument = nullptr;
+    xmlDocument.reset();
 }
 
 bool ProjectFile::loadDocument()
@@ -328,28 +282,12 @@ bool ProjectFile::loadDocument()
 
     std::unique_ptr<std::istream> str(project->getInputStream("Document.xml"));
     if (str) {
-        std::unique_ptr<XercesDOMParser> parser(new XercesDOMParser);
-        parser->setValidationScheme(XercesDOMParser::Val_Auto);
-        parser->setDoNamespaces(false);
-        parser->setDoSchema(false);
-        parser->setValidationSchemaFullChecking(false);
-        parser->setCreateEntityReferenceNodes(false);
-        XMLTools::disableEntities(*parser);
-
         try {
-            Base::StdInputSource inputSource(*str, stdFile.c_str());
-
-            parser->parse(inputSource);
-            if (parser->getErrorCount() > 0) {
-                return false;
-            }
-            xmlDocument = parser->adoptDocument();
+            // FCStd input historically repaired malformed UTF-8.
+            xmlDocument = Base::ParseXMLStream(*str, Base::XMLParseMode::LegacyUTF8);
             return true;
         }
-        catch (const XMLException&) {
-            return false;
-        }
-        catch (const DOMException&) {
+        catch (const Base::XMLBaseException&) {
             return false;
         }
     }
@@ -367,31 +305,14 @@ ProjectFile::Metadata ProjectFile::parseMetadata() const
     ProjectFile::Metadata meta;
     std::unique_ptr<std::istream> str(project->getInputStream("Document.xml"));
     if (str) {
-        static const std::array gLS = { chLatin_L, chLatin_S, chNull };
-
-        DOMImplementation* impl = DOMImplementationRegistry::getDOMImplementation(gLS.data());
-        DOMLSParser* domBuilder = impl->createLSParser(DOMImplementationLS::MODE_SYNCHRONOUS, nullptr);
-        DOMLSInput* input = impl->createLSInput();
-
         try {
-            Base::StdInputSource inputSource(*str, stdFile.c_str());
-
-            input->setByteStream(&inputSource);
-            MetaDataParser filter(meta);
-            domBuilder->setFilter(&filter);
-            domBuilder->getDomConfig()->setParameter(XMLUni::fgDOMEntities, false);
-            XMLTools::disableEntities(*domBuilder);
-            domBuilder->parse(input);
+            auto document = Base::ParseXMLStream(*str, Base::XMLParseMode::LegacyUTF8);
+            MetadataParser parser(meta);
+            parser.readXML(*document);
         }
-        catch (const XMLException&) {
+        catch (const Base::XMLBaseException&) {
             // Do nothing
         }
-        catch (const DOMException&) {
-            // Do nothing
-        }
-
-        input->release();
-        domBuilder->release();
     }
 
     return meta;
@@ -403,7 +324,7 @@ ProjectFile::Metadata ProjectFile::getMetadata() const
         return parseMetadata();
     }
 
-    DocumentMetadata reader(xmlDocument);
+    DocumentMetadata reader(xmlDocument.get());
     reader.readXML();
     return reader.getMetadata();
 }
@@ -415,24 +336,18 @@ std::list<ProjectFile::Object> ProjectFile::getObjects() const
         return names;
     }
 
-    DOMNodeList* nodes = xmlDocument->getElementsByTagName(XStrLiteral("Objects").unicodeForm());
-    for (XMLSize_t i = 0; i < nodes->getLength(); i++) {
-        DOMNode* node = nodes->item(i);
-        if (node->getNodeType() == DOMNode::ELEMENT_NODE) {
-            DOMNodeList* objectList = static_cast<DOMElement*>(node)->getElementsByTagName(
-                XStrLiteral("Object").unicodeForm());  // NOLINT
-            for (XMLSize_t j = 0; j < objectList->getLength(); j++) {
-                DOMNode* objectNode = objectList->item(j);
-                DOMNode* typeAttr =
-                    objectNode->getAttributes()->getNamedItem(XStrLiteral("type").unicodeForm());
-                DOMNode* nameAttr =
-                    objectNode->getAttributes()->getNamedItem(XStrLiteral("name").unicodeForm());
-                if (typeAttr && nameAttr) {
-                    Object obj;
-                    obj.name = StrX(nameAttr->getNodeValue()).c_str();
-                    obj.type = Base::Type::fromName(StrX(typeAttr->getNodeValue()).c_str());
-                    names.push_back(obj);
-                }
+    const auto nodes = documentElements(xmlDocument.get(), "Objects");
+    for (const auto& node : nodes) {
+        const auto objectList = descendantElements(node.element, "Object");
+        for (const auto& object : objectList) {
+            const auto* objectNode = object.element;
+            const auto* typeAttr = attribute(objectNode, "type");
+            const auto* nameAttr = attribute(objectNode, "name");
+            if (typeAttr && nameAttr) {
+                Object obj;
+                obj.name = *nameAttr;
+                obj.type = Base::Type::fromName(typeAttr->c_str());
+                names.push_back(obj);
             }
         }
     }
@@ -447,22 +362,16 @@ std::list<std::string> ProjectFile::getObjectsOfType(const Base::Type& typeId) c
         return names;
     }
 
-    DOMNodeList* nodes = xmlDocument->getElementsByTagName(XStrLiteral("Objects").unicodeForm());
-    for (XMLSize_t i = 0; i < nodes->getLength(); i++) {
-        DOMNode* node = nodes->item(i);
-        if (node->getNodeType() == DOMNode::ELEMENT_NODE) {
-            DOMNodeList* objectList = static_cast<DOMElement*>(node)->getElementsByTagName(
-                XStrLiteral("Object").unicodeForm());  // NOLINT
-            for (XMLSize_t j = 0; j < objectList->getLength(); j++) {
-                DOMNode* objectNode = objectList->item(j);
-                DOMNode* typeAttr =
-                    objectNode->getAttributes()->getNamedItem(XStrLiteral("type").unicodeForm());
-                DOMNode* nameAttr =
-                    objectNode->getAttributes()->getNamedItem(XStrLiteral("name").unicodeForm());
-                if (typeAttr && nameAttr) {
-                    if (Base::Type::fromName(StrX(typeAttr->getNodeValue()).c_str()) == typeId) {
-                        names.emplace_back(StrX(nameAttr->getNodeValue()).c_str());
-                    }
+    const auto nodes = documentElements(xmlDocument.get(), "Objects");
+    for (const auto& node : nodes) {
+        const auto objectList = descendantElements(node.element, "Object");
+        for (const auto& object : objectList) {
+            const auto* objectNode = object.element;
+            const auto* typeAttr = attribute(objectNode, "type");
+            const auto* nameAttr = attribute(objectNode, "name");
+            if (typeAttr && nameAttr) {
+                if (Base::Type::fromName(typeAttr->c_str()) == typeId) {
+                    names.emplace_back(*nameAttr);
                 }
             }
         }
@@ -521,24 +430,15 @@ Base::Type ProjectFile::getTypeId(const std::string& name) const
         return Base::Type::BadType;
     }
 
-    DOMNodeList* nodes = xmlDocument->getElementsByTagName(XStrLiteral("Objects").unicodeForm());
-    for (XMLSize_t i = 0; i < nodes->getLength(); i++) {
-        DOMNode* node = nodes->item(i);
-        if (node->getNodeType() == DOMNode::ELEMENT_NODE) {
-            DOMNodeList* objectList = static_cast<DOMElement*>(node)->getElementsByTagName(
-                XStrLiteral("Object").unicodeForm());  // NOLINT
-            for (XMLSize_t j = 0; j < objectList->getLength(); j++) {
-                DOMNode* objectNode = objectList->item(j);
-                DOMNode* typeAttr =
-                    objectNode->getAttributes()->getNamedItem(XStrLiteral("type").unicodeForm());
-                DOMNode* nameAttr =
-                    objectNode->getAttributes()->getNamedItem(XStrLiteral("name").unicodeForm());
-                if (typeAttr && nameAttr) {
-                    if (strcmp(name.c_str(), StrX(nameAttr->getNodeValue()).c_str()) == 0) {
-                        std::string typeId = StrX(typeAttr->getNodeValue()).c_str();
-                        return Base::Type::fromName(typeId.c_str());
-                    }
-                }
+    const auto nodes = documentElements(xmlDocument.get(), "Objects");
+    for (const auto& node : nodes) {
+        const auto objectList = descendantElements(node.element, "Object");
+        for (const auto& object : objectList) {
+            const auto* objectNode = object.element;
+            const auto* typeAttr = attribute(objectNode, "type");
+            const auto* nameAttr = attribute(objectNode, "name");
+            if (typeAttr && nameAttr && name == *nameAttr) {
+                return Base::Type::fromName(typeAttr->c_str());
             }
         }
     }
@@ -562,59 +462,44 @@ std::list<ProjectFile::PropertyFile> ProjectFile::getPropertyFiles(const std::st
     }
 
     std::list<PropertyFile> files;
-    DOMNodeList* nodes = xmlDocument->getElementsByTagName(XStrLiteral("ObjectData").unicodeForm());
-    for (XMLSize_t i = 0; i < nodes->getLength(); i++) {
-        DOMNode* node = nodes->item(i);
-        if (node->getNodeType() == DOMNode::ELEMENT_NODE) {
-            DOMNodeList* objectList = static_cast<DOMElement*>(node)->getElementsByTagName(
-                XStrLiteral("Object").unicodeForm());  // NOLINT
-            for (XMLSize_t j = 0; j < objectList->getLength(); j++) {
-                DOMNode* objectNode = objectList->item(j);
-                DOMNode* nameAttr =
-                    objectNode->getAttributes()->getNamedItem(XStrLiteral("name").unicodeForm());
-                if (nameAttr && strcmp(name.c_str(), StrX(nameAttr->getNodeValue()).c_str()) == 0) {
-                    // now go recursively through the sub-tree (i.e. the properties) and collect
-                    // every file attribute
-                    findFiles(objectNode, files);
-                    break;
-                }
+    const auto nodes = documentElements(xmlDocument.get(), "ObjectData");
+    for (const auto& node : nodes) {
+        const auto objectList = descendantElements(node.element, "Object");
+        for (const auto& object : objectList) {
+            const auto* objectNode = object.element;
+            const auto* nameAttr = attribute(objectNode, "name");
+            if (nameAttr && name == *nameAttr) {
+                // now go recursively through the sub-tree (i.e. the properties) and collect
+                // every file attribute
+                findFiles(objectNode, object.parent, files);
+                break;
             }
         }
     }
     return files;
 }
 
-void ProjectFile::findFiles(XERCES_CPP_NAMESPACE::DOMNode* node,
-                            std::list<ProjectFile::PropertyFile>& files) const
+void ProjectFile::findFiles(
+    const Base::XMLElement* node,
+    const Base::XMLElement* parent,
+    std::list<ProjectFile::PropertyFile>& files
+) const
 {
-    if (node->hasAttributes()) {
+    if (const auto* fileAttr = attribute(node, "file")) {
         ProjectFile::PropertyFile prop;
-        DOMNode* fileAttr = node->getAttributes()->getNamedItem(XStrLiteral("file").unicodeForm());
-        if (fileAttr) {
-            DOMNode* parentNode = node->getParentNode();
-            if (parentNode) {
-                DOMNode* nameAttr =
-                    parentNode->getAttributes()->getNamedItem(XStrLiteral("name").unicodeForm());
-                if (nameAttr) {
-                    prop.name = StrX(nameAttr->getNodeValue()).c_str();
-                }
-
-                DOMNode* typeAttr =
-                    parentNode->getAttributes()->getNamedItem(XStrLiteral("type").unicodeForm());
-                if (typeAttr) {
-                    prop.type = Base::Type::fromName(StrX(typeAttr->getNodeValue()).c_str());
-                }
-            }
-
-            prop.file = StrX(fileAttr->getNodeValue()).c_str();
-            files.push_back(prop);
+        if (const auto* nameAttr = attribute(parent, "name")) {
+            prop.name = *nameAttr;
         }
+        if (const auto* typeAttr = attribute(parent, "type")) {
+            prop.type = Base::Type::fromName(typeAttr->c_str());
+        }
+
+        prop.file = *fileAttr;
+        files.push_back(prop);
     }
 
-    DOMNodeList* subNodes = node->getChildNodes();
-    for (XMLSize_t i = 0; i < subNodes->getLength(); i++) {
-        DOMNode* child = subNodes->item(i);
-        findFiles(child, files);
+    for (const auto& child : node->children) {
+        findFiles(child.get(), node, files);
     }
 }
 
@@ -648,42 +533,31 @@ std::list<std::string> ProjectFile::getInputFiles(const std::string& name) const
     }
 
     std::list<std::string> files;
-    DOMNodeList* nodes = xmlDocument->getElementsByTagName(XStrLiteral("ObjectData").unicodeForm());
-    for (XMLSize_t i = 0; i < nodes->getLength(); i++) {
-        DOMNode* node = nodes->item(i);
-        if (node->getNodeType() == DOMNode::ELEMENT_NODE) {
-            DOMNodeList* objectList = static_cast<DOMElement*>(node)->getElementsByTagName(
-                XStrLiteral("Object").unicodeForm());  // NOLINT
-            for (XMLSize_t j = 0; j < objectList->getLength(); j++) {
-                DOMNode* objectNode = objectList->item(j);
-                DOMNode* nameAttr =
-                    objectNode->getAttributes()->getNamedItem(XStrLiteral("name").unicodeForm());
-                if (nameAttr && strcmp(name.c_str(), StrX(nameAttr->getNodeValue()).c_str()) == 0) {
-                    // now go recursively through the sub-tree (i.e. the properties) and collect
-                    // every file attribute
-                    findFiles(objectNode, files);
-                    break;
-                }
+    const auto nodes = documentElements(xmlDocument.get(), "ObjectData");
+    for (const auto& node : nodes) {
+        const auto objectList = descendantElements(node.element, "Object");
+        for (const auto& object : objectList) {
+            const auto* objectNode = object.element;
+            const auto* nameAttr = attribute(objectNode, "name");
+            if (nameAttr && name == *nameAttr) {
+                // now go recursively through the sub-tree (i.e. the properties) and collect
+                // every file attribute
+                findFiles(objectNode, files);
+                break;
             }
         }
     }
     return files;
 }
 
-void ProjectFile::findFiles(XERCES_CPP_NAMESPACE::DOMNode* node,
-                            std::list<std::string>& files) const
+void ProjectFile::findFiles(const Base::XMLElement* node, std::list<std::string>& files) const
 {
-    if (node->hasAttributes()) {
-        DOMNode* fileAttr = node->getAttributes()->getNamedItem(XStrLiteral("file").unicodeForm());
-        if (fileAttr) {
-            files.emplace_back(StrX(fileAttr->getNodeValue()).c_str());
-        }
+    if (const auto* fileAttr = attribute(node, "file")) {
+        files.emplace_back(*fileAttr);
     }
 
-    DOMNodeList* subNodes = node->getChildNodes();
-    for (XMLSize_t i = 0; i < subNodes->getLength(); i++) {
-        DOMNode* child = subNodes->item(i);
-        findFiles(child, files);
+    for (const auto& child : node->children) {
+        findFiles(child.get(), files);
     }
 }
 

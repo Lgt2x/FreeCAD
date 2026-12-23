@@ -25,14 +25,12 @@
 #pragma once
 
 #include <bitset>
+#include <cstddef>
 #include <istream>
 #include <map>
 #include <memory>
 #include <string>
 #include <vector>
-
-#include <xercesc/framework/XMLPScanToken.hpp>
-#include <xercesc/sax2/DefaultHandler.hpp>
 
 #include <boost/iostreams/categories.hpp>
 
@@ -44,16 +42,10 @@ namespace zipios
 class ZipInputStream;
 }
 
-namespace XERCES_CPP_NAMESPACE
-{
-class Attributes;
-class DefaultHandler;
-class SAX2XMLReader;
-}  // namespace XERCES_CPP_NAMESPACE
-
 namespace Base
 {
 class Persistence;
+struct XMLElement;
 
 /** The XML reader class
  * This is an important helper class for the store and retrieval system
@@ -120,7 +112,7 @@ void PropertyContainer::Restore(Base::Reader &reader)
  * \see Base::Persistence
  * \author Juergen Riegel
  */
-class BaseExport XMLReader: public XERCES_CPP_NAMESPACE::DefaultHandler
+class BaseExport XMLReader
 {
 public:
     enum ReaderStatus
@@ -134,7 +126,7 @@ public:
     };
     /// open the file and read the first element
     XMLReader(const char* FileName, std::istream&);
-    ~XMLReader() override;
+    virtual ~XMLReader();
 
     /** @name boost iostream device interface */
     //@{
@@ -311,53 +303,21 @@ protected:
     /// read the next element
     bool read();
 
-    // -----------------------------------------------------------------------
-    //  Handlers for the SAX ContentHandler interface
-    // -----------------------------------------------------------------------
-    /** @name Content handler */
-    //@{
-    void startDocument() override;
-    void endDocument() override;
-    void startElement(
-        const XMLCh* const uri,
-        const XMLCh* const localname,
-        const XMLCh* const qname,
-        const XERCES_CPP_NAMESPACE::Attributes& attrs
-    ) override;
-    void endElement(const XMLCh* const uri, const XMLCh* const localname, const XMLCh* const qname) override;
-    void characters(const XMLCh* const chars, const XMLSize_t length) override;
-    void ignorableWhitespace(const XMLCh* const chars, const XMLSize_t length) override;
-    //@}
-
-    /** @name Lexical handler */
-    //@{
-    void startCDATA() override;
-    void endCDATA() override;
-    void startDTD(const XMLCh* const name, const XMLCh* const publicId, const XMLCh* const systemId) override;
-    //@}
-
-    /** @name Document handler */
-    //@{
-    void resetDocument() override;
-    //@}
-
-
-    // -----------------------------------------------------------------------
-    //  Handlers for the SAX ErrorHandler interface
-    // -----------------------------------------------------------------------
-    /** @name Error handler */
-    //@{
-    void warning(const XERCES_CPP_NAMESPACE::SAXParseException& exc) override;
-    void error(const XERCES_CPP_NAMESPACE::SAXParseException& exc) override;
-    void fatalError(const XERCES_CPP_NAMESPACE::SAXParseException& exc) override;
-    void resetErrors() override;
-    //@}
-
 private:
+    struct ElementFrame
+    {
+        const XMLElement* element;
+        std::size_t nextChild {0};
+        bool contentEmitted {false};
+    };
+
+    void startElement(const XMLElement& element);
+    void startEndElement(const XMLElement& element);
+    void endElement(const XMLElement& element);
+
     int Level {0};
     std::string LocalName;
     std::string Characters;
-    unsigned int CharacterCount {0};
     std::streamsize CharacterOffset {-1};
 
     std::map<std::string, std::string> AttrMap;
@@ -371,15 +331,16 @@ private:
         EndDocument,
         StartElement,
         StartEndElement,
-        EndElement,
-        StartCDATA,
-        EndCDATA
+        EndElement
     } ReadType {None};
 
 
     FileInfo _File;
-    XERCES_CPP_NAMESPACE::SAX2XMLReader* parser;
-    XERCES_CPP_NAMESPACE::XMLPScanToken token;
+    std::unique_ptr<XMLElement> Document;
+    std::vector<ElementFrame> ElementStack;
+    bool RootStarted {false};
+    bool Finished {false};
+    std::string ParseError;
     bool _valid {false};
     bool _verbose {true};
 

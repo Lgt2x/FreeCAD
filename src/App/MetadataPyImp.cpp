@@ -30,7 +30,6 @@
 #include "MetadataPy.cpp"
 
 using namespace Base;
-using namespace XERCES_CPP_NAMESPACE;
 
 // Returns a string which represents the object e.g. when printed in Python
 std::string MetadataPy::representation() const
@@ -95,20 +94,6 @@ int MetadataPy::PyInit(PyObject* args, PyObject* /*kwd*/)
         }
         catch (const Base::XMLBaseException& e) {
             e.setPyException();
-            return -1;
-        }
-        catch (const XMLException& toCatch) {
-            char* message = XMLString::transcode(toCatch.getMessage());
-            std::string what = message;
-            XMLString::release(&message);
-            PyErr_SetString(Base::PyExc_FC_XMLBaseException, what.c_str());
-            return -1;
-        }
-        catch (const DOMException& toCatch) {
-            char* message = XMLString::transcode(toCatch.getMessage());
-            std::string what = message;
-            XMLString::release(&message);
-            PyErr_SetString(Base::PyExc_FC_XMLBaseException, what.c_str());
             return -1;
         }
         catch (...) {

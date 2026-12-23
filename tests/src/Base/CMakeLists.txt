@@ -14,7 +14,6 @@ add_executable(Base_tests_run
         Exception.cpp
         FileLock.cpp
         FileInfo.cpp
-        InputSource.cpp
         Handle.cpp
         Interpreter.cpp
         Matrix.cpp

@@ -75,10 +75,6 @@
 #include <boost/program_options.hpp>
 #include <boost/utility.hpp>
 
-// Xerces
-#include <xercesc/util/TranscodingException.hpp>
-#include <xercesc/util/XMLString.hpp>
-
 // Qt/OpenGL
 #include <QOpenGLFramebufferObjectFormat>
 

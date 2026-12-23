@@ -50,6 +50,3 @@
 #include <stack>
 #include <string>
 #include <vector>
-
-// Xerces
-#include <xercesc/util/XercesDefs.hpp>

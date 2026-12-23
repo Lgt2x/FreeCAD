@@ -10,7 +10,6 @@
 #include "Base/Exception.h"
 #include "Base/FileInfo.h"
 #include "Base/ParameterSchema.h"
-#include "Base/XMLTools.h"
 namespace fs = std::filesystem;
 
 namespace
@@ -441,27 +440,6 @@ TEST_F(XMLParserTest, EscapeXmlMultipleAdjacentCharacters)
 TEST_F(XMLParserTest, EscapeXmlPreservesWhitespaceAndControlCommonInText)
 {
     EXPECT_EQ(Base::EscapeXML(" a \r\n b \t c "), " a \r\n b \t c ");
-}
-
-TEST_F(XMLParserTest, LegacyUTF8Conversion)
-{
-    const std::string value = std::string(256, 'a') + " caf\xC3\xA9 \xF0\x9F\x98\x80";
-    const auto converted = XMLTools::toXMLString(value.c_str());
-    EXPECT_EQ(XMLTools::toStdString(converted.c_str()), value);
-    EXPECT_TRUE(XMLTools::toXMLString("").empty());
-    EXPECT_TRUE(XMLTools::toXMLString(nullptr).empty());
-    EXPECT_TRUE(XMLTools::toStdString(nullptr).empty());
-}
-
-TEST_F(XMLParserTest, SharedLifecycle)
-{
-    XMLTools::initialize();
-    const auto tree = Base::ParseXMLBytes("<root>text</root>");
-    Base::TerminateXML();
-    EXPECT_EQ(tree->content, "text");
-    EXPECT_EQ(XMLTools::toStdString(XMLTools::toXMLString("text").c_str()), "text");
-    XMLTools::terminate();
-    EXPECT_EQ(Base::ParseXMLBytes(Base::SaveXMLToString(*tree))->content, "text");
 }
 
 TEST_F(XMLParserTest, RejectInternalDTD)

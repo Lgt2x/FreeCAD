@@ -30,17 +30,12 @@
 #include <iosfwd>
 #include <memory>
 #include <optional>
-#include <xercesc/util/XercesDefs.hpp>
+#include <vector>
 
-namespace XERCES_CPP_NAMESPACE
+namespace Base
 {
-class DOMDocument;
-class DOMElement;
-class DOMNode;
-class DOMNodeList;
-class DOMNamedNodeMap;
-class XercesDOMParser;
-}  // namespace XERCES_CPP_NAMESPACE
+struct XMLElement;
+}
 
 namespace zipios
 {
@@ -98,31 +93,32 @@ private:
         std::string name;
         Base::Matrix4D transform;
     };
-    static std::unique_ptr<XERCES_CPP_NAMESPACE::XercesDOMParser> makeDomParser();
+    using XMLElementList = std::vector<const Base::XMLElement*>;
+
     bool TryLoad();
     bool LoadModel(std::istream&);
     bool LoadModel(std::istream&, const Component&);
     bool TryLoadModel(std::istream&, const Component&);
-    bool LoadModel(XERCES_CPP_NAMESPACE::DOMDocument&, const Component&);
-    bool LoadResourcesAndBuild(XERCES_CPP_NAMESPACE::DOMElement*, const Component&);
-    bool LoadResources(XERCES_CPP_NAMESPACE::DOMNodeList*, const Component&);
-    bool LoadBuild(XERCES_CPP_NAMESPACE::DOMNodeList*);
-    bool LoadBuildObject(XERCES_CPP_NAMESPACE::DOMNodeList*);
-    bool LoadItems(XERCES_CPP_NAMESPACE::DOMNodeList*);
-    void LoadItem(XERCES_CPP_NAMESPACE::DOMNamedNodeMap*);
-    bool LoadBuildItems(XERCES_CPP_NAMESPACE::DOMNodeList*);
-    void LoadBuildItem(XERCES_CPP_NAMESPACE::DOMNamedNodeMap*);
-    bool LoadObject(XERCES_CPP_NAMESPACE::DOMNodeList*, const Component&);
-    void LoadComponents(XERCES_CPP_NAMESPACE::DOMNodeList*, int id);
-    void LoadComponent(XERCES_CPP_NAMESPACE::DOMNodeList*, int id);
-    void LoadComponent(XERCES_CPP_NAMESPACE::DOMNamedNodeMap*, int id);
-    void LoadMesh(XERCES_CPP_NAMESPACE::DOMNodeList*, int id, const Component&, const std::string& name);
-    void LoadVertices(XERCES_CPP_NAMESPACE::DOMNodeList*, MeshPointArray&);
-    void ReadVertices(XERCES_CPP_NAMESPACE::DOMNodeList*, MeshPointArray&);
-    void LoadTriangles(XERCES_CPP_NAMESPACE::DOMNodeList*, MeshFacetArray&);
-    void ReadTriangles(XERCES_CPP_NAMESPACE::DOMNodeList*, MeshFacetArray&);
+    bool LoadModel(const Base::XMLElement&, const Component&);
+    bool LoadResourcesAndBuild(const Base::XMLElement*, const Component&);
+    bool LoadResources(const XMLElementList&, const Component&);
+    bool LoadBuild(const XMLElementList&);
+    bool LoadBuildObject(const XMLElementList&);
+    bool LoadItems(const XMLElementList&);
+    void LoadItem(const Base::XMLElement&);
+    bool LoadBuildItems(const XMLElementList&);
+    void LoadBuildItem(const Base::XMLElement&);
+    bool LoadObject(const XMLElementList&, const Component&);
+    void LoadComponents(const XMLElementList&, int id);
+    void LoadComponent(const XMLElementList&, int id);
+    void LoadComponent(const Base::XMLElement&, int id);
+    void LoadMesh(const XMLElementList&, int id, const Component&, const std::string& name);
+    void LoadVertices(const XMLElementList&, MeshPointArray&);
+    void ReadVertices(const XMLElementList&, MeshPointArray&);
+    void LoadTriangles(const XMLElementList&, MeshFacetArray&);
+    void ReadTriangles(const XMLElementList&, MeshFacetArray&);
     bool LoadMeshFromComponents();
-    std::optional<Base::Matrix4D> ReadTransform(XERCES_CPP_NAMESPACE::DOMNode*);
+    std::optional<Base::Matrix4D> ReadTransform(const std::string*);
 
 private:
     std::vector<Component> components;

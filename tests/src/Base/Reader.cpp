@@ -10,14 +10,15 @@
 #endif
 
 #include "Base/Exception.h"
+#include "Base/FileInfo.h"
 #include "Base/Persistence.h"
 #include "Base/Reader.h"
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <string>
-#include <xercesc/util/PlatformUtils.hpp>
 
 namespace fs = std::filesystem;
 
@@ -86,14 +87,6 @@ private:
 
 class ReaderTest: public ::testing::Test
 {
-protected:
-    void SetUp() override
-    {
-        XERCES_CPP_NAMESPACE::XMLPlatformUtils::Initialize();
-    }
-
-    void TearDown() override
-    {}
 };
 
 TEST_F(ReaderTest, beginCharStreamNormal)
@@ -393,6 +386,8 @@ TEST_F(ReaderTest, readNextStartEndElement)
 
     EXPECT_FALSE(xml.Reader()->readNextElement());
     EXPECT_TRUE(xml.Reader()->isEndOfDocument());
+    EXPECT_FALSE(xml.Reader()->readNextElement());
+    EXPECT_TRUE(xml.Reader()->isEndOfDocument());
 }
 
 TEST_F(ReaderTest, charStreamBase64Encoded)
@@ -412,6 +407,59 @@ TEST_F(ReaderTest, charStreamBase64Encoded)
     // Assert
     // Conversion done using https://www.base64encode.org for testing purposes
     EXPECT_EQ(std::string("FreeCAD rocks! 🪨🪨🪨"), std::string(buffer.data()));
+}
+
+TEST_F(ReaderTest, charStreamReadsCDATA)
+{
+    const std::string expected = "Test <raw> & data\n";
+    ReaderXML xml;
+    xml.givenDataAsXMLStream("<data><![CDATA[" + expected + "]]></data>");
+    xml.Reader()->readElement("data");
+
+    auto& stream = xml.Reader()->beginCharStream();
+    const std::string actual {std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+    xml.Reader()->endCharStream();
+
+    EXPECT_EQ(actual, expected);
+}
+
+TEST_F(ReaderTest, readBinFileDecodesWriterFormattedCDATA)
+{
+    const std::filesystem::path path = Base::FileInfo::getTempFileName();
+    ReaderXML xml;
+    xml.givenDataAsXMLStream("<data>\n    <![CDATA[RnJlZUNBRCByb2NrcyE=]]>\n  </data>");
+    xml.Reader()->readElement("data");
+
+    xml.Reader()->readBinFile(path.string().c_str());
+    xml.Reader()->readEndElement("data");
+
+    std::ifstream input(path, std::ios::binary);
+    const std::string actual {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    input.close();
+    fs::remove(path);
+
+    EXPECT_EQ(actual, "FreeCAD rocks!");
+    EXPECT_TRUE(xml.Reader()->isEndOfElement());
+}
+
+TEST_F(ReaderTest, readBinFileEmptyCDATADoesNotConsumeSibling)
+{
+    const std::filesystem::path path = Base::FileInfo::getTempFileName();
+    ReaderXML xml;
+    xml.givenDataAsXMLStream("<data><![CDATA[]]></data><next>UGF5bG9hZA==</next>");
+    xml.Reader()->readElement("data");
+
+    xml.Reader()->readBinFile(path.string().c_str());
+    xml.Reader()->readEndElement("data");
+
+    EXPECT_TRUE(xml.Reader()->readNextElement());
+    EXPECT_STREQ(xml.Reader()->localName(), "next");
+
+    std::ifstream input(path, std::ios::binary);
+    const std::string actual {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    input.close();
+    fs::remove(path);
+    EXPECT_TRUE(actual.empty());
 }
 
 TEST_F(ReaderTest, validDefaults)
@@ -462,6 +510,24 @@ TEST_F(ReaderTest, validDefaults)
     EXPECT_EQ(value18, true);
     EXPECT_THROW({ xml.Reader()->getAttribute<TimesIGoToBed>("missing"); }, Base::XMLBaseException);
     EXPECT_EQ(value20, TimesIGoToBed::Late);
+}
+
+TEST_F(ReaderTest, namespaceDeclarationsAreNotAttributes)
+{
+    ReaderXML xml;
+    xml.givenDocumentAsXMLStream(
+        "<document xmlns='urn:x' xmlns:p='urn:p'><data p:value='1' plain='2'/></document>"
+    );
+
+    xml.Reader()->readElement("document");
+    EXPECT_EQ(xml.Reader()->getAttributeCount(), 0);
+    EXPECT_FALSE(xml.Reader()->hasAttribute("xmlns"));
+
+    xml.Reader()->readElement("data");
+    EXPECT_EQ(xml.Reader()->getAttributeCount(), 2);
+    EXPECT_STREQ(xml.Reader()->getAttribute<const char*>("p:value"), "1");
+    EXPECT_STREQ(xml.Reader()->getAttribute<const char*>("plain"), "2");
+    EXPECT_FALSE(xml.Reader()->hasAttribute("xmlns:p"));
 }
 
 TEST_F(ReaderTest, AsciiUnchanged)
@@ -639,4 +705,33 @@ TEST_F(ReaderTest, documentWithoutTypeDeclarationAccepted)
     xml.givenDataAsXMLStream("<data>Test ASCII data</data>");
 
     EXPECT_TRUE(xml.Reader()->isValid());
+}
+
+TEST_F(ReaderTest, legacyUtf8Recovery)
+{
+    std::string document = "<document><data value='a";
+    document.push_back('\0');
+    document += "\xFF'>b";
+    document.push_back('\0');
+    document += "\xFF</data></document>";
+
+    ReaderXML xml;
+    xml.givenDocumentAsXMLStream(document);
+    ASSERT_TRUE(xml.Reader()->isValid());
+    xml.Reader()->readElement("data");
+    EXPECT_STREQ(xml.Reader()->getAttribute<const char*>("value"), "a??");
+
+    auto& stream = xml.Reader()->beginCharStream();
+    const std::string actual {std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+    xml.Reader()->endCharStream();
+    EXPECT_EQ(actual, "b??");
+}
+
+TEST_F(ReaderTest, malformedDocumentThrowsParseExceptionOnRead)
+{
+    ReaderXML xml;
+    xml.givenDocumentAsXMLStream("<document><data></document>");
+    ASSERT_FALSE(xml.Reader()->isValid());
+
+    EXPECT_THROW(xml.Reader()->readElement("data"), Base::XMLParseException);
 }

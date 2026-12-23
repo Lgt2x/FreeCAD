@@ -30,8 +30,7 @@
 #include <string>
 #include <vector>
 
-#include <xercesc/dom/DOM.hpp>
-#include <xercesc/parsers/XercesDOMParser.hpp>
+#include <Base/XMLParser.h>
 
 
 namespace App
@@ -55,7 +54,7 @@ struct AppExport Contact
 {
     Contact() = default;
     Contact(std::string name, std::string email);
-    explicit Contact(const XERCES_CPP_NAMESPACE::DOMElement* elem);
+    explicit Contact(const Base::XMLElement* elem);
     std::string name;   //< Contact name - required
     std::string email;  //< Contact email - may be optional
     bool operator==(const Contact& rhs) const;
@@ -72,7 +71,7 @@ struct AppExport License
 {
     License() = default;
     License(std::string name, std::filesystem::path file);
-    explicit License(const XERCES_CPP_NAMESPACE::DOMElement* elem);
+    explicit License(const Base::XMLElement* elem);
     std::string
         name;  //< Short name of license, e.g. "LGPL2", "MIT", "Mozilla Public License", etc.
     std::filesystem::path
@@ -99,7 +98,7 @@ struct AppExport Url
 {
     Url();
     Url(std::string location, UrlType type);
-    explicit Url(const XERCES_CPP_NAMESPACE::DOMElement* elem);
+    explicit Url(const Base::XMLElement* elem);
     std::string location;  //< The actual URL, including protocol
     UrlType type;          //< What kind of URL this is
     std::string branch;    //< If it's a repository, which branch to use
@@ -152,7 +151,7 @@ struct AppExport Dependency
 {
     Dependency();
     explicit Dependency(std::string pkg);
-    explicit Dependency(const XERCES_CPP_NAMESPACE::DOMElement* elem);
+    explicit Dependency(const Base::XMLElement* elem);
     std::string package;  //< Required: must exactly match the contents of the "name" element in the
                           // referenced package's package.xml file.
     std::string version_lt;   //< Optional: The dependency to the package is restricted to versions
@@ -182,7 +181,7 @@ struct AppExport Dependency
 struct AppExport GenericMetadata
 {
     GenericMetadata() = default;
-    explicit GenericMetadata(const XERCES_CPP_NAMESPACE::DOMElement* elem);
+    explicit GenericMetadata(const Base::XMLElement* elem);
     explicit GenericMetadata(std::string contents);
     std::string contents;                           //< The contents of the tag
     std::map<std::string, std::string> attributes;  //< The XML attributes of the tag
@@ -212,12 +211,13 @@ public:
     explicit Metadata(const std::filesystem::path& metadataFile);
 
     /**
-     * Construct a Metadata object from a DOM node.
+     * Construct a Metadata object from an XML element.
      *
-     * This node may have any tag name: it is only accessed via its children, which are
+     * This element may have any tag name: it is only accessed via its children, which are
      * expected to follow the standard Metadata format for the contents of the <package> element.
+     * The element is borrowed and is not retained by this object.
      */
-    Metadata(const XERCES_CPP_NAMESPACE::DOMNode* domNode, int format);
+    Metadata(const Base::XMLElement* element, int format);
 
     /**
      * Treat the incoming rawData as metadata to be parsed.
@@ -292,9 +292,10 @@ public:
     std::vector<Meta::GenericMetadata> operator[](const std::string& tag) const;
 
     /**
-     * Directly access the DOM tree to support unrecognized multi-level metadata
+     * Directly access the XML tree to support unrecognized multi-level metadata.
+     * The returned element is borrowed; content items constructed from another element return null.
      */
-    XERCES_CPP_NAMESPACE::DOMElement* dom() const;
+    Base::XMLElement* dom() const;
 
 
     // Setters
@@ -387,14 +388,13 @@ private:
 
     std::multimap<std::string, Meta::GenericMetadata> _genericMetadata;
 
-    XERCES_CPP_NAMESPACE::DOMElement* _dom;
-    std::shared_ptr<XERCES_CPP_NAMESPACE::XercesDOMParser> _parser;
+    std::shared_ptr<Base::XMLElement> _dom;
 
-    void loadFromInputSource(const XERCES_CPP_NAMESPACE::InputSource& source);
-    void parseVersion1(const XERCES_CPP_NAMESPACE::DOMNode* startNode);
-    void parseContentNodeVersion1(const XERCES_CPP_NAMESPACE::DOMElement* contentNode);
+    void loadFromTree(std::unique_ptr<Base::XMLElement> tree);
+    void parseVersion1(const Base::XMLElement* startNode);
+    void parseContentNodeVersion1(const Base::XMLElement* contentNode);
 
-    void appendToElement(XERCES_CPP_NAMESPACE::DOMElement* root) const;
+    void appendToElement(Base::XMLElement* root) const;
 };
 
 }  // namespace App

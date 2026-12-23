@@ -41,8 +41,6 @@
 
 #include <src/App/InitApplication.h>
 
-#include <xercesc/util/PlatformUtils.hpp>
-
 #include "Property.h"
 
 TEST(PropertyLink, TestSetValues)
@@ -57,16 +55,7 @@ TEST(PropertyLink, TestSetValues)
     EXPECT_EQ(sub[1], "Sub2");
 }
 
-class PropertyFloatTest: public ::testing::Test
-{
-protected:
-    static void SetUpTestSuite()
-    {
-        XERCES_CPP_NAMESPACE::XMLPlatformUtils::Initialize();
-    }
-};
-
-TEST_F(PropertyFloatTest, testWriteRead)
+TEST(PropertyFloatTest, testWriteRead)
 {
 #if defined(FC_OS_LINUX) || defined(FC_OS_BSD)
     setlocale(LC_ALL, "");

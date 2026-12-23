@@ -1,5 +1,28 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
+add_library(XMLParser OBJECT XMLParser.cpp XMLParser.h)
+add_dependencies(XMLParser fc_version)
+target_include_directories(
+    XMLParser
+    PUBLIC
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_BINARY_DIR}/src
+    PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+target_link_libraries(XMLParser PRIVATE XercesC::XercesC ICU::uc)
+target_compile_definitions(XMLParser PRIVATE FreeCADBase_EXPORTS)
+target_compile_warn_error(XMLParser)
+set_target_properties(
+    XMLParser
+    PROPERTIES
+    AUTOMOC OFF
+    AUTOUIC OFF
+    AUTORCC OFF
+    POSITION_INDEPENDENT_CODE ON
+)
+
 add_library(FreeCADBase SHARED)
 add_dependencies(FreeCADBase fc_version)
 
@@ -39,9 +62,13 @@ endif(FREECAD_RELEASE_SEH)
 
 target_include_directories(
     FreeCADBase
-    PRIVATE
+    PUBLIC
     ${CMAKE_BINARY_DIR}/src
     ${CMAKE_SOURCE_DIR}/src
+)
+target_include_directories(
+    FreeCADBase
+    PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
@@ -53,7 +80,6 @@ target_include_directories(
     ${Boost_INCLUDE_DIRS}
     ${PYCXX_INCLUDE_DIRS}
     ${Python3_INCLUDE_DIRS}
-    ${XercesC_INCLUDE_DIRS}
     ${ZLIB_INCLUDE_DIR}
     ${ZIPIOS_INCLUDES}
     ${ICU_INCLUDE_DIRS}
@@ -62,7 +88,6 @@ target_include_directories(
 if(MSVC)
     set(FreeCADBase_LIBS
         ${Boost_LIBRARIES}
-        ${XercesC_LIBRARIES}
         ${ZLIB_LIBRARIES}
         ${ICU_LIBRARIES}
         debug MSVCRTD.LIB
@@ -87,7 +112,6 @@ if(MSVC)
     endif()
 elseif(MINGW)
     set(FreeCADBase_LIBS
-        ${XercesC_LIBRARIES}
         ${Boost_LIBRARIES}
         ${ZLIB_LIBRARIES}
         ${ICU_LIBRARIES}
@@ -95,7 +119,6 @@ elseif(MINGW)
     )
 else(MSVC)
     set(FreeCADBase_LIBS
-        ${XercesC_LIBRARIES}
         ${Boost_LIBRARIES}
         ${ZLIB_LIBRARIES}
         ${ICU_LIBRARIES}
@@ -249,7 +272,6 @@ SET(FreeCADBase_CPP_SRCS
     FileLock.cpp
     GeometryPyCXX.cpp
     Handle.cpp
-    InputSource.cpp
     Interpreter.cpp
     Matrix.cpp
     MatrixPyImp.cpp
@@ -296,8 +318,6 @@ SET(FreeCADBase_CPP_SRCS
     Version.cpp
     ViewProj.cpp
     Writer.cpp
-    XMLTools.cpp
-    XMLParser.cpp
     ZipHeader.cpp
 )
 
@@ -331,7 +351,6 @@ SET(FreeCADBase_HPP_SRCS
     FileLock.h
     GeometryPyCXX.h
     Handle.h
-    InputSource.h
     Interpreter.h
     Matrix.h
     Maturity.h
@@ -373,8 +392,6 @@ SET(FreeCADBase_HPP_SRCS
     Version.h
     ViewProj.h
     Writer.h
-    XMLTools.h
-    XMLParser.h
     ZipHeader.h
 )
 
@@ -427,7 +444,8 @@ if(FREECAD_USE_PCH)
 endif(FREECAD_USE_PCH)
 
 target_sources(FreeCADBase PRIVATE ${FreeCADBase_SRCS})
-target_link_libraries(FreeCADBase ${FreeCADBase_LIBS})
+target_link_libraries(FreeCADBase PUBLIC ${FreeCADBase_LIBS})
+target_link_libraries(FreeCADBase PRIVATE XMLParser)
 
 if (MSVC)
     target_compile_definitions(FreeCADBase PRIVATE WIN32_LEAN_AND_MEAN)

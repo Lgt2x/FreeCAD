@@ -38,7 +38,7 @@
 #include <Base/Sequencer.h>
 #include <Base/Stream.h>
 #include <Base/Tools.h>
-#include <Base/XMLTools.h>
+#include <Base/XMLParser.h>
 #include "Core/Iterator.h"
 #include "Core/IO/Writer3MF.h"
 #include <zipios++/zipoutputstream.h>
@@ -435,8 +435,7 @@ bool ExporterAMF::addMesh(const char* name, const MeshObject& mesh)
     Base::SequencerLauncher seq("Saving...", 2 * numFacets + 1);
 
     *outputStreamPtr << "\t<object id=\"" << nextObjectIndex << "\">\n";
-    *outputStreamPtr << "\t\t<metadata type=\"name\">" << XMLTools::escapeXml(name)
-                     << "</metadata>\n";
+    *outputStreamPtr << "\t\t<metadata type=\"name\">" << Base::EscapeXML(name) << "</metadata>\n";
     *outputStreamPtr << "\t\t<mesh>\n"
                      << "\t\t\t<vertices>\n";
 

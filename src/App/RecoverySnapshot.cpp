@@ -26,7 +26,7 @@
 #include <Base/FileInfo.h>
 #include <Base/Stream.h>
 #include <Base/Writer.h>
-#include <Base/XMLTools.h>
+#include <Base/XMLParser.h>
 
 #include "Application.h"
 #include "Document.h"
@@ -69,8 +69,8 @@ void writeRecoveryMetadataFile(const App::Document& doc)
 {
     std::string fileName = doc.TransientDir.getValue();
     fileName += "/fc_recovery_file.xml";
-    const auto escapedLabel = XMLTools::escapeXml(doc.Label.getValue());
-    const auto escapedFileName = XMLTools::escapeXml(doc.FileName.getValue());
+    const auto escapedLabel = Base::EscapeXML(doc.Label.getValue());
+    const auto escapedFileName = Base::EscapeXML(doc.FileName.getValue());
 
     Base::FileInfo fileInfo(fileName);
     Base::ofstream file(fileInfo, std::ios::out | std::ios::binary);

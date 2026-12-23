@@ -27,14 +27,12 @@
 #include <numeric>
 #include <ostream>
 #include <sstream>
-#include <xercesc/dom/DOM.hpp>
-#include <xercesc/parsers/XercesDOMParser.hpp>
 
 
 #include "Core/MeshIO.h"
 #include "Core/MeshKernel.h"
-#include <Base/InputSource.h>
-#include <Base/XMLTools.h>
+#include <Base/Exception.h>
+#include <Base/XMLParser.h>
 #include <Base/ZipHeader.h>
 #include <zipios++/zipfile.h>
 
@@ -42,7 +40,36 @@
 
 
 using namespace MeshCore;
-using namespace XERCES_CPP_NAMESPACE;
+
+namespace
+{
+using ElementList = std::vector<const Base::XMLElement*>;
+
+void collectElements(const Base::XMLElement& element, const char* tag, ElementList& elements, bool includeSelf)
+{
+    if (includeSelf && element.tag == tag) {
+        elements.push_back(&element);
+    }
+    for (const auto& child : element.children) {
+        collectElements(*child, tag, elements, true);
+    }
+}
+
+ElementList findElements(const Base::XMLElement* element, const char* tag, bool includeSelf = false)
+{
+    ElementList elements;
+    if (element) {
+        collectElements(*element, tag, elements, includeSelf);
+    }
+    return elements;
+}
+
+const std::string* findAttribute(const Base::XMLElement& element, const char* name)
+{
+    const auto it = element.attrs.find(name);
+    return it != element.attrs.end() ? &it->second : nullptr;
+}
+}  // namespace
 
 Reader3MF::Reader3MF(std::istream& str)
 {
@@ -103,24 +130,9 @@ bool Reader3MF::LoadModel(std::istream& str, const Component& comp)
     try {
         return TryLoadModel(str, comp);
     }
-    catch (const XMLException&) {
+    catch (const Base::XMLBaseException&) {
         return false;
     }
-    catch (const DOMException&) {
-        return false;
-    }
-}
-
-std::unique_ptr<XercesDOMParser> Reader3MF::makeDomParser()
-{
-    std::unique_ptr<XercesDOMParser> parser(new XercesDOMParser);
-    parser->setValidationScheme(XercesDOMParser::Val_Auto);
-    parser->setDoNamespaces(false);
-    parser->setDoSchema(false);
-    parser->setValidationSchemaFullChecking(false);
-    parser->setCreateEntityReferenceNodes(false);
-    XMLTools::disableEntities(*parser);
-    return parser;
 }
 
 bool Reader3MF::TryLoadModel(std::istream& str, const Component& comp)
@@ -129,116 +141,79 @@ bool Reader3MF::TryLoadModel(std::istream& str, const Component& comp)
         return false;
     }
 
-    Base::StdInputSource inputSource(str, comp.path.c_str());
-    std::unique_ptr<XercesDOMParser> parser = makeDomParser();
-    parser->parse(inputSource);
-    std::unique_ptr<DOMDocument> xmlDocument(parser->adoptDocument());
+    // Preserve legacy malformed UTF-8 recovery for 3MF streams.
+    auto xmlDocument = Base::ParseXMLStream(str, Base::XMLParseMode::LegacyUTF8);
     return LoadModel(*xmlDocument, comp);
 }
 
-bool Reader3MF::LoadModel(DOMDocument& xmlDocument, const Component& comp)
+bool Reader3MF::LoadModel(const Base::XMLElement& xmlDocument, const Component& comp)
 {
-    DOMNodeList* nodes = xmlDocument.getElementsByTagName(XStrLiteral("model").unicodeForm());
-    for (XMLSize_t i = 0; i < nodes->getLength(); i++) {
-        DOMNode* node = nodes->item(i);
-        if (node->getNodeType() == DOMNode::ELEMENT_NODE) {
-            return LoadResourcesAndBuild(static_cast<DOMElement*>(node), comp);
-        }
+    const auto nodes = findElements(&xmlDocument, "model", true);
+    if (!nodes.empty()) {
+        return LoadResourcesAndBuild(nodes.front(), comp);
     }
 
     return false;
 }
 
-bool Reader3MF::LoadResourcesAndBuild(DOMElement* node, const Component& comp)
+bool Reader3MF::LoadResourcesAndBuild(const Base::XMLElement* node, const Component& comp)
 {
-    bool resource
-        = LoadResources(node->getElementsByTagName(XStrLiteral("resources").unicodeForm()), comp);
-    bool build = LoadBuild(node->getElementsByTagName(XStrLiteral("build").unicodeForm()));
+    bool resource = LoadResources(findElements(node, "resources"), comp);
+    bool build = LoadBuild(findElements(node, "build"));
 
     if (components.empty()) {
-        LoadBuildObject(node->getElementsByTagName(XStrLiteral("build").unicodeForm()));
+        LoadBuildObject(findElements(node, "build"));
     }
 
     return (resource && build);
 }
 
-bool Reader3MF::LoadResources(DOMNodeList* nodes, const Component& comp)
+bool Reader3MF::LoadResources(const XMLElementList& nodes, const Component& comp)
 {
-    if (!nodes) {
+    if (nodes.empty()) {
         return false;
     }
 
-    for (XMLSize_t i = 0; i < nodes->getLength(); i++) {
-        DOMNode* node = nodes->item(i);
-        if (node->getNodeType() == DOMNode::ELEMENT_NODE) {
-            auto elem = static_cast<DOMElement*>(node);
-            DOMNodeList* objectList = elem->getElementsByTagName(XStrLiteral("object").unicodeForm());
-            return LoadObject(objectList, comp);
-        }
-    }
-
-    return false;
+    const auto* node = nodes.front();
+    return LoadObject(findElements(node, "object"), comp);
 }
 
-bool Reader3MF::LoadBuild(DOMNodeList* nodes)
+bool Reader3MF::LoadBuild(const XMLElementList& nodes)
 {
-    if (!nodes) {
+    if (nodes.empty()) {
         return false;
     }
 
-    for (XMLSize_t i = 0; i < nodes->getLength(); i++) {
-        DOMNode* node = nodes->item(i);
-        if (node->getNodeType() == DOMNode::ELEMENT_NODE) {
-            auto elem = static_cast<DOMElement*>(node);
-            DOMNodeList* objectList = elem->getElementsByTagName(XStrLiteral("item").unicodeForm());
-            return LoadItems(objectList);
-        }
-    }
-
-    return false;
+    const auto* node = nodes.front();
+    return LoadItems(findElements(node, "item"));
 }
 
-bool Reader3MF::LoadBuildObject(XERCES_CPP_NAMESPACE::DOMNodeList* nodes)
+bool Reader3MF::LoadBuildObject(const XMLElementList& nodes)
 {
-    if (!nodes) {
+    if (nodes.empty()) {
         return false;
     }
 
-    for (XMLSize_t i = 0; i < nodes->getLength(); i++) {
-        DOMNode* node = nodes->item(i);
-        if (node->getNodeType() == DOMNode::ELEMENT_NODE) {
-            auto elem = static_cast<DOMElement*>(node);
-            DOMNodeList* objectList = elem->getElementsByTagName(XStrLiteral("item").unicodeForm());
-            return LoadBuildItems(objectList);
-        }
-    }
-
-    return false;
+    const auto* node = nodes.front();
+    return LoadBuildItems(findElements(node, "item"));
 }
 
-bool Reader3MF::LoadItems(DOMNodeList* nodes)
+bool Reader3MF::LoadItems(const XMLElementList& nodes)
 {
-    if (!nodes) {
-        return false;
-    }
-
-    for (XMLSize_t i = 0; i < nodes->getLength(); i++) {
-        DOMNode* itemNode = nodes->item(i);
-        DOMNamedNodeMap* nodeMap = itemNode->getAttributes();
-        LoadItem(nodeMap);
+    for (const auto* itemNode : nodes) {
+        LoadItem(*itemNode);
     }
 
     return true;
 }
 
-void Reader3MF::LoadItem(DOMNamedNodeMap* nodeMap)
+void Reader3MF::LoadItem(const Base::XMLElement& itemNode)
 {
-    DOMNode* idAttr = nodeMap->getNamedItem(XStrLiteral("objectid").unicodeForm());
+    const auto* idAttr = findAttribute(itemNode, "objectid");
     if (idAttr) {
-        std::string id = StrX(idAttr->getNodeValue()).c_str();
-        int idValue = std::stoi(id);
+        int idValue = std::stoi(*idAttr);
 
-        DOMNode* transformAttr = nodeMap->getNamedItem(XStrLiteral("transform").unicodeForm());
+        const auto* transformAttr = findAttribute(itemNode, "transform");
         if (transformAttr) {
             std::optional<Base::Matrix4D> mat = ReadTransform(transformAttr);
             if (mat) {
@@ -262,28 +237,22 @@ void Reader3MF::LoadItem(DOMNamedNodeMap* nodeMap)
     }
 }
 
-bool Reader3MF::LoadBuildItems(DOMNodeList* nodes)
+bool Reader3MF::LoadBuildItems(const XMLElementList& nodes)
 {
-    if (!nodes) {
-        return false;
-    }
-
-    for (XMLSize_t i = 0; i < nodes->getLength(); i++) {
-        DOMNode* itemNode = nodes->item(i);
-        DOMNamedNodeMap* nodeMap = itemNode->getAttributes();
-        LoadBuildItem(nodeMap);
+    for (const auto* itemNode : nodes) {
+        LoadBuildItem(*itemNode);
     }
 
     // Call LoadMeshFromComponents in TryLoad()
     return false;
 }
 
-void Reader3MF::LoadBuildItem(DOMNamedNodeMap* nodeMap)
+void Reader3MF::LoadBuildItem(const Base::XMLElement& itemNode)
 {
-    LoadComponent(nodeMap, 1);
+    LoadComponent(itemNode, 1);
 }
 
-std::optional<Base::Matrix4D> Reader3MF::ReadTransform(DOMNode* transformAttr)
+std::optional<Base::Matrix4D> Reader3MF::ReadTransform(const std::string* transformAttr)
 {
     constexpr const std::size_t numEntries = 12;
     using Pos2d = std::array<std::array<int, 2>, numEntries>;
@@ -297,9 +266,8 @@ std::optional<Base::Matrix4D> Reader3MF::ReadTransform(DOMNode* transformAttr)
     // clang-format on
 
     if (transformAttr) {
-        std::string transform = StrX(transformAttr->getNodeValue()).c_str();
         boost::char_separator<char> sep(" ,");
-        boost::tokenizer<boost::char_separator<char>> tokens(transform, sep);
+        boost::tokenizer<boost::char_separator<char>> tokens(*transformAttr, sep);
         std::vector<std::string> token_results;
         token_results.assign(tokens.begin(), tokens.end());
         if (token_results.size() == numEntries) {
@@ -317,35 +285,23 @@ std::optional<Base::Matrix4D> Reader3MF::ReadTransform(DOMNode* transformAttr)
     return {};
 }
 
-bool Reader3MF::LoadObject(DOMNodeList* nodes, const Component& comp)
+bool Reader3MF::LoadObject(const XMLElementList& nodes, const Component& comp)
 {
-    if (!nodes) {
-        return false;
-    }
-
-    for (XMLSize_t i = 0; i < nodes->getLength(); i++) {
-        DOMNode* objectNode = nodes->item(i);
-        if (objectNode->getNodeType() == DOMNode::ELEMENT_NODE) {
-            auto attrs = objectNode->getAttributes();
-            DOMNode* idAttr = attrs->getNamedItem(XStrLiteral("id").unicodeForm());
-            auto elem = static_cast<DOMElement*>(objectNode);
-            if (idAttr) {
-                int id = std::stoi(StrX(idAttr->getNodeValue()).c_str());
-                DOMNode* nameAttr = attrs->getNamedItem(XStrLiteral("name").unicodeForm());
-                std::string name;
-                if (nameAttr) {
-                    name = StrX(nameAttr->getNodeValue()).c_str();
-                }
-                DOMNodeList* meshNode = elem->getElementsByTagName(XStrLiteral("mesh").unicodeForm());
-                if (meshNode->getLength() > 0) {
-                    LoadMesh(meshNode, id, comp, name);
-                }
-                else if (comp.objectId < 0) {
-                    DOMNodeList* compNode = elem->getElementsByTagName(
-                        XStrLiteral("components").unicodeForm()
-                    );
-                    LoadComponents(compNode, id);
-                }
+    for (const auto* objectNode : nodes) {
+        const auto* idAttr = findAttribute(*objectNode, "id");
+        if (idAttr) {
+            int id = std::stoi(*idAttr);
+            std::string name;
+            if (const auto* nameAttr = findAttribute(*objectNode, "name")) {
+                name = *nameAttr;
+            }
+            const auto meshNode = findElements(objectNode, "mesh");
+            if (!meshNode.empty()) {
+                LoadMesh(meshNode, id, comp, name);
+            }
+            else if (comp.objectId < 0) {
+                const auto compNode = findElements(objectNode, "components");
+                LoadComponents(compNode, id);
             }
         }
     }
@@ -364,41 +320,24 @@ bool Reader3MF::LoadMeshFromComponents()
     return (!meshes.empty());
 }
 
-void Reader3MF::LoadComponents(DOMNodeList* nodes, int id)
+void Reader3MF::LoadComponents(const XMLElementList& nodes, int id)
 {
-    if (!nodes) {
-        return;
-    }
-
-    for (XMLSize_t i = 0; i < nodes->getLength(); i++) {
-        DOMNode* objectNode = nodes->item(i);
-        if (objectNode->getNodeType() == DOMNode::ELEMENT_NODE) {
-            auto elem = static_cast<DOMElement*>(objectNode);
-            DOMNodeList* compNode = elem->getElementsByTagName(XStrLiteral("component").unicodeForm());
-            if (compNode->getLength() > 0) {
-                LoadComponent(compNode, id);
-            }
+    for (const auto* objectNode : nodes) {
+        const auto compNode = findElements(objectNode, "component");
+        if (!compNode.empty()) {
+            LoadComponent(compNode, id);
         }
     }
 }
 
-void Reader3MF::LoadComponent(DOMNodeList* nodes, int id)
+void Reader3MF::LoadComponent(const XMLElementList& nodes, int id)
 {
-    if (!nodes) {
-        return;
-    }
-
-    for (XMLSize_t i = 0; i < nodes->getLength(); i++) {
-        DOMNode* compNode = nodes->item(i);
-        if (compNode->getNodeType() == DOMNode::ELEMENT_NODE) {
-            if (DOMNamedNodeMap* attr = compNode->getAttributes()) {
-                LoadComponent(attr, id);
-            }
-        }
+    for (const auto* compNode : nodes) {
+        LoadComponent(*compNode, id);
     }
 }
 
-void Reader3MF::LoadComponent(DOMNamedNodeMap* attr, int id)
+void Reader3MF::LoadComponent(const Base::XMLElement& element, int id)
 {
     auto validComponent = [](const Component& comp) {
         return (comp.id > 0 && comp.objectId >= 0 && !comp.path.empty());
@@ -406,13 +345,13 @@ void Reader3MF::LoadComponent(DOMNamedNodeMap* attr, int id)
 
     Component component;
     component.id = id;
-    if (DOMNode* pathAttr = attr->getNamedItem(XStrLiteral("p:path").unicodeForm())) {
-        component.path = StrX(pathAttr->getNodeValue()).c_str();
+    if (const auto* pathAttr = findAttribute(element, "p:path")) {
+        component.path = *pathAttr;
     }
-    if (DOMNode* idAttr = attr->getNamedItem(XStrLiteral("objectid").unicodeForm())) {
-        component.objectId = std::stoi(StrX(idAttr->getNodeValue()).c_str());
+    if (const auto* idAttr = findAttribute(element, "objectid")) {
+        component.objectId = std::stoi(*idAttr);
     }
-    if (DOMNode* transformAttr = attr->getNamedItem(XStrLiteral("transform").unicodeForm())) {
+    if (const auto* transformAttr = findAttribute(element, "transform")) {
         std::optional<Base::Matrix4D> mat = ReadTransform(transformAttr);
         if (mat) {
             component.transform = mat.value();
@@ -423,114 +362,74 @@ void Reader3MF::LoadComponent(DOMNamedNodeMap* attr, int id)
     }
 }
 
-void Reader3MF::LoadMesh(DOMNodeList* nodes, int id, const Component& comp, const std::string& name)
+void Reader3MF::LoadMesh(const XMLElementList& nodes, int id, const Component& comp, const std::string& name)
 {
-    if (!nodes) {
-        return;
+    for (const auto* node : nodes) {
+        MeshPointArray points;
+        MeshFacetArray facets;
+        LoadVertices(findElements(node, "vertices"), points);
+        LoadTriangles(findElements(node, "triangles"), facets);
+
+        MeshCleanup meshCleanup(points, facets);
+        meshCleanup.RemoveInvalids();
+        MeshPointFacetAdjacency meshAdj(points.size(), facets);
+        meshAdj.SetFacetNeighbourhood();
+
+        MeshKernelAndTransform kernelTrsf;
+        kernelTrsf.transform = comp.transform;
+        kernelTrsf.kernel.Adopt(points, facets);
+        kernelTrsf.name = name;
+        kernelTrsf.objectId = id;
+        meshes.push_back(kernelTrsf);
     }
+}
 
-    for (XMLSize_t i = 0; i < nodes->getLength(); i++) {
-        DOMNode* node = nodes->item(i);
-        if (node->getNodeType() == DOMNode::ELEMENT_NODE) {
-            auto elem = static_cast<DOMElement*>(node);
-            MeshPointArray points;
-            MeshFacetArray facets;
-            LoadVertices(elem->getElementsByTagName(XStrLiteral("vertices").unicodeForm()), points);
-            LoadTriangles(elem->getElementsByTagName(XStrLiteral("triangles").unicodeForm()), facets);
+void Reader3MF::LoadVertices(const XMLElementList& nodes, MeshPointArray& points)
+{
+    for (const auto* node : nodes) {
+        const auto vertexList = findElements(node, "vertex");
+        ReadVertices(vertexList, points);
+    }
+}
 
-            MeshCleanup meshCleanup(points, facets);
-            meshCleanup.RemoveInvalids();
-            MeshPointFacetAdjacency meshAdj(points.size(), facets);
-            meshAdj.SetFacetNeighbourhood();
-
-            MeshKernelAndTransform kernelTrsf;
-            kernelTrsf.transform = comp.transform;
-            kernelTrsf.kernel.Adopt(points, facets);
-            kernelTrsf.name = name;
-            kernelTrsf.objectId = id;
-            meshes.push_back(kernelTrsf);
+void Reader3MF::ReadVertices(const XMLElementList& vertexList, MeshPointArray& points)
+{
+    points.reserve(vertexList.size());
+    for (const auto* vertexNode : vertexList) {
+        const auto* xAttr = findAttribute(*vertexNode, "x");
+        const auto* yAttr = findAttribute(*vertexNode, "y");
+        const auto* zAttr = findAttribute(*vertexNode, "z");
+        if (xAttr && yAttr && zAttr) {
+            // NOLINTBEGIN
+            float x = std::stof(*xAttr);
+            float y = std::stof(*yAttr);
+            float z = std::stof(*zAttr);
+            points.emplace_back(x, y, z);
+            // NOLINTEND
         }
     }
 }
 
-void Reader3MF::LoadVertices(DOMNodeList* nodes, MeshPointArray& points)
+void Reader3MF::LoadTriangles(const XMLElementList& nodes, MeshFacetArray& facets)
 {
-    if (!nodes) {
-        return;
-    }
-
-    for (XMLSize_t i = 0; i < nodes->getLength(); i++) {
-        DOMNode* node = nodes->item(i);
-        if (node->getNodeType() == DOMNode::ELEMENT_NODE) {
-            auto elem = static_cast<DOMElement*>(node);
-            DOMNodeList* vertexList = elem->getElementsByTagName(XStrLiteral("vertex").unicodeForm());
-            if (vertexList) {
-                ReadVertices(vertexList, points);
-            }
-        }
+    for (const auto* node : nodes) {
+        const auto triangleList = findElements(node, "triangle");
+        ReadTriangles(triangleList, facets);
     }
 }
 
-void Reader3MF::ReadVertices(DOMNodeList* vertexList, MeshPointArray& points)
+void Reader3MF::ReadTriangles(const XMLElementList& triangleList, MeshFacetArray& facets)
 {
-    XMLSize_t numVertices = vertexList->getLength();
-    points.reserve(numVertices);
-    for (XMLSize_t j = 0; j < numVertices; j++) {
-        DOMNode* vertexNode = vertexList->item(j);
-        DOMNamedNodeMap* attr = vertexNode->getAttributes();
-        if (attr) {
-            DOMNode* xAttr = attr->getNamedItem(XStrLiteral("x").unicodeForm());
-            DOMNode* yAttr = attr->getNamedItem(XStrLiteral("y").unicodeForm());
-            DOMNode* zAttr = attr->getNamedItem(XStrLiteral("z").unicodeForm());
-            if (xAttr && yAttr && zAttr) {
-                // NOLINTBEGIN
-                float x = std::stof(StrX(xAttr->getNodeValue()).c_str());
-                float y = std::stof(StrX(yAttr->getNodeValue()).c_str());
-                float z = std::stof(StrX(zAttr->getNodeValue()).c_str());
-                points.emplace_back(x, y, z);
-                // NOLINTEND
-            }
-        }
-    }
-}
-
-void Reader3MF::LoadTriangles(DOMNodeList* nodes, MeshFacetArray& facets)
-{
-    if (!nodes) {
-        return;
-    }
-
-    for (XMLSize_t i = 0; i < nodes->getLength(); i++) {
-        DOMNode* node = nodes->item(i);
-        if (node->getNodeType() == DOMNode::ELEMENT_NODE) {
-            auto elem = static_cast<DOMElement*>(node);
-            DOMNodeList* triangleList = elem->getElementsByTagName(
-                XStrLiteral("triangle").unicodeForm()
-            );
-            if (triangleList) {
-                ReadTriangles(triangleList, facets);
-            }
-        }
-    }
-}
-
-void Reader3MF::ReadTriangles(DOMNodeList* triangleList, MeshFacetArray& facets)
-{
-    XMLSize_t numTriangles = triangleList->getLength();
-    facets.reserve(numTriangles);
-    for (XMLSize_t j = 0; j < numTriangles; j++) {
-        DOMNode* triangleNode = triangleList->item(j);
-        DOMNamedNodeMap* attr = triangleNode->getAttributes();
-        if (attr) {
-            DOMNode* v1Attr = attr->getNamedItem(XStrLiteral("v1").unicodeForm());
-            DOMNode* v2Attr = attr->getNamedItem(XStrLiteral("v2").unicodeForm());
-            DOMNode* v3Attr = attr->getNamedItem(XStrLiteral("v3").unicodeForm());
-            if (v1Attr && v2Attr && v3Attr) {
-                PointIndex v1 = std::stoul(StrX(v1Attr->getNodeValue()).c_str());
-                PointIndex v2 = std::stoul(StrX(v2Attr->getNodeValue()).c_str());
-                PointIndex v3 = std::stoul(StrX(v3Attr->getNodeValue()).c_str());
-                facets.emplace_back(v1, v2, v3);
-            }
+    facets.reserve(triangleList.size());
+    for (const auto* triangleNode : triangleList) {
+        const auto* v1Attr = findAttribute(*triangleNode, "v1");
+        const auto* v2Attr = findAttribute(*triangleNode, "v2");
+        const auto* v3Attr = findAttribute(*triangleNode, "v3");
+        if (v1Attr && v2Attr && v3Attr) {
+            PointIndex v1 = std::stoul(*v1Attr);
+            PointIndex v2 = std::stoul(*v2Attr);
+            PointIndex v3 = std::stoul(*v3Attr);
+            facets.emplace_back(v1, v2, v3);
         }
     }
 }
