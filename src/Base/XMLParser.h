@@ -70,24 +70,42 @@ BaseExport std::string EscapeXML(std::string_view input);
 /** @name XML parsing */
 ///@{
 
+enum class XMLParseMode
+{
+    Strict,
+    /// Force UTF-8 decoding and replace NUL and invalid UTF-8 bytes with '?'.
+    /// Only for legacy UTF-8 documents; XML structure, namespaces and DTD restrictions still apply.
+    LegacyUTF8
+};
+
 /**
- * Parse XML bytes using the document's declared encoding (UTF-8 by default).
+ * Parse XML bytes using the document's declared encoding (UTF-8 by default) in Strict mode.
+ * LegacyUTF8 mode repairs known UTF-8 documents before parsing.
  * Namespace-aware; throws XMLBaseException on malformed XML or any DTD declaration.
  * External resources are never loaded.
  */
-BaseExport std::unique_ptr<XMLElement> ParseXMLBytes(std::string_view bytes);
+BaseExport std::unique_ptr<XMLElement> ParseXMLBytes(
+    std::string_view bytes,
+    XMLParseMode mode = XMLParseMode::Strict
+);
 
 /**
  * Parse from the stream's current position without seeking or taking ownership of it.
  * The stream must remain readable for the call. Throws XMLBaseException on XML or I/O errors.
  */
-BaseExport std::unique_ptr<XMLElement> ParseXMLStream(std::istream& input);
+BaseExport std::unique_ptr<XMLElement> ParseXMLStream(
+    std::istream& input,
+    XMLParseMode mode = XMLParseMode::Strict
+);
 
 /**
  * Parse an XML document stored on disk.
  * Throws `XMLBaseException` on error.
  */
-BaseExport std::unique_ptr<XMLElement> ParseXMLFile(const fs::path& path);
+BaseExport std::unique_ptr<XMLElement> ParseXMLFile(
+    const fs::path& path,
+    XMLParseMode mode = XMLParseMode::Strict
+);
 
 ///@}
 

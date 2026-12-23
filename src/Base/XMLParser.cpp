@@ -3,11 +3,14 @@
 #include "XMLParser.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <format>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
+#include <unicode/utf8.h>
 
 #include <xercesc/dom/DOM.hpp>
 #include <xercesc/dom/DOMDocument.hpp>
@@ -43,6 +46,25 @@ namespace
 {
 
 bool xmlInitialized {false};
+
+std::string sanitizeLegacyUTF8(std::string_view bytes)
+{
+    std::string result(bytes);
+    for (std::size_t offset = 0; offset < result.size();) {
+        const auto* data = reinterpret_cast<const std::uint8_t*>(result.data() + offset);
+        const auto length = static_cast<std::int32_t>(
+            std::min<std::size_t>(result.size() - offset, U8_MAX_LENGTH)
+        );
+        std::int32_t consumed = 0;
+        UChar32 character;
+        U8_NEXT(data, consumed, length, character);
+        if (character <= 0) {
+            std::fill_n(result.data() + offset, consumed, '?');
+        }
+        offset += consumed;
+    }
+    return result;
+}
 
 std::string toUTF8(const XMLCh* text)
 {
@@ -509,28 +531,51 @@ std::string EscapeXML(std::string_view input)
     return output;
 }
 
-std::unique_ptr<XMLElement> ParseXMLBytes(std::string_view bytes)
+std::unique_ptr<XMLElement> ParseXMLBytes(std::string_view bytes, XMLParseMode mode)
 {
     InitializeXML();
-    const MemBufInputSource source(
+    // Keep repaired storage alive until parsing finishes. Sanitizing a complete byte
+    // sequence avoids corrupting valid multibyte characters split across stream reads.
+    std::string repaired;
+    if (mode == XMLParseMode::LegacyUTF8) {
+        repaired = sanitizeLegacyUTF8(bytes);
+        bytes = repaired;
+    }
+    MemBufInputSource source(
         reinterpret_cast<const XMLByte*>(bytes.empty() ? "" : bytes.data()),
         bytes.size(),
         "(memory)"
     );
+    if (mode == XMLParseMode::LegacyUTF8) {
+        source.setEncoding(fromUTF8("UTF-8").c_str());
+    }
     return parseXMLSource(source);
 }
 
-std::unique_ptr<XMLElement> ParseXMLStream(std::istream& input)
+std::unique_ptr<XMLElement> ParseXMLStream(std::istream& input, XMLParseMode mode)
 {
     InitializeXML();
+    if (mode == XMLParseMode::LegacyUTF8) {
+        XMLStreamInput stream(input);
+        std::string bytes;
+        XMLByte buffer[4096];
+        while (const auto count = stream.readBytes(buffer, sizeof(buffer))) {
+            bytes.append(reinterpret_cast<const char*>(buffer), count);
+        }
+        return ParseXMLBytes(bytes, mode);
+    }
     const XMLStreamSource source(input);
     return parseXMLSource(source);
 }
 
-std::unique_ptr<XMLElement> ParseXMLFile(const fs::path& path)
+std::unique_ptr<XMLElement> ParseXMLFile(const fs::path& path, XMLParseMode mode)
 {
     try {
         InitializeXML();
+        if (mode == XMLParseMode::LegacyUTF8) {
+            std::ifstream input(path, std::ios::binary);
+            return ParseXMLStream(input, mode);
+        }
 
 #if defined(FC_OS_WIN32)
         std::wstring name = path.wstring();

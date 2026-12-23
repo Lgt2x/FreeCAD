@@ -539,13 +539,15 @@ TEST_F(XMLParserTest, NormalizeStreamBufferExceptions)
             throw std::runtime_error("Underlying I/O failure");
         }
     };
-    for (const bool exceptions : {false, true}) {
-        Buffer buffer;
-        std::istream input(&buffer);
-        if (exceptions) {
-            input.exceptions(std::ios::badbit);
+    for (const auto mode : {Base::XMLParseMode::Strict, Base::XMLParseMode::LegacyUTF8}) {
+        for (const bool exceptions : {false, true}) {
+            Buffer buffer;
+            std::istream input(&buffer);
+            if (exceptions) {
+                input.exceptions(std::ios::badbit);
+            }
+            EXPECT_THROW(Base::ParseXMLStream(input, mode), Base::XMLBaseException);
         }
-        EXPECT_THROW(Base::ParseXMLStream(input), Base::XMLBaseException);
     }
 }
 
@@ -720,4 +722,55 @@ TEST_F(XMLParserTest, RejectDuplicateExpandedAttributeNames)
     tree.attrs = {{"p:a", "1"}, {"q:a", "2"}};
     tree.attributeNamespaces = {{"p:a", "urn:test"}, {"q:a", "urn:test"}};
     EXPECT_THROW(Base::SaveXMLToString(tree), Base::XMLBaseException);
+}
+
+TEST_F(XMLParserTest, LegacyUTF8RepairsAttributesTextAndCDATA)
+{
+    const std::string malformed = std::string("a\0b", 3)
+        + "\xEF\xBF\xBD"  // A valid replacement character must remain unchanged.
+          "\xFF\xC0\xAF\xED\xA0\x80\xF4\x90\x80\x80\xE2\x82";
+    const std::string repaired = "a?b\xEF\xBF\xBD" + std::string(12, '?');
+    const std::string xml = "<?xml version='1.0' encoding='UTF-8'?><root value='" + malformed + "'>"
+        + malformed + "<![CDATA[" + malformed + "]]></root>";
+    EXPECT_THROW(Base::ParseXMLBytes(xml), Base::XMLBaseException);
+    const auto parsed = Base::ParseXMLBytes(xml, Base::XMLParseMode::LegacyUTF8);
+    EXPECT_EQ(parsed->attrs.at("value"), repaired);
+    EXPECT_EQ(parsed->content, repaired + repaired);
+    EXPECT_NE(xml.find('\0'), std::string::npos);  // The caller's bytes were not modified.
+
+    std::istringstream input(xml);
+    input.exceptions(std::ios::failbit | std::ios::badbit);
+    const auto fromStream = Base::ParseXMLStream(input, Base::XMLParseMode::LegacyUTF8);
+    EXPECT_EQ(fromStream->attrs, parsed->attrs);
+    EXPECT_EQ(fromStream->content, parsed->content);
+
+    const auto path = writeXMLFile(xml);
+    EXPECT_THROW(Base::ParseXMLFile(path), Base::XMLBaseException);
+    const auto fromFile = Base::ParseXMLFile(path, Base::XMLParseMode::LegacyUTF8);
+    EXPECT_EQ(fromFile->attrs, parsed->attrs);
+    EXPECT_EQ(fromFile->content, parsed->content);
+    fs::remove(path);
+}
+
+TEST_F(XMLParserTest, LegacyUTF8PreservesMultibyteCharactersAcrossReads)
+{
+    // The four-byte character begins at offset 4095, crossing the adapter's read boundary.
+    const std::string valid = std::string(4089, 'a') + "\xF0\x9F\x98\x80 caf\xC3\xA9";
+    const std::string xml = "<root>" + valid + std::string("\0\xFF", 2) + "</root>";
+    std::istringstream input(xml);
+    const auto parsed = Base::ParseXMLStream(input, Base::XMLParseMode::LegacyUTF8);
+    EXPECT_EQ(parsed->content, valid + "??");
+}
+
+TEST_F(XMLParserTest, LegacyUTF8KeepsXMLRestrictions)
+{
+    const std::vector<std::string> invalid {
+        "<!DOCTYPE root [<!ENTITY value 'text'>]><root>&value;</root>",
+        "<p:root/>",
+        "<root><child></root>",
+        "<root>\x01</root>"  // A valid UTF-8 byte but an invalid XML character.
+    };
+    for (const auto& xml : invalid) {
+        EXPECT_THROW(Base::ParseXMLBytes(xml, Base::XMLParseMode::LegacyUTF8), Base::XMLBaseException);
+    }
 }
