@@ -1330,7 +1330,7 @@ void ParameterManager::SaveDocument(const char* sFileName) const
             std::cerr << "File is locked for writing: " << sFileName << "\n";
             return;
         }
-        Base::SaveXMLFile(Base::FileInfo::stringToPath(sFileName), *XMLDocument);
+        Base::SaveXMLToFile(Base::FileInfo::stringToPath(sFileName), *XMLDocument);
     }
     catch (XMLBaseException& e) {
         std::cerr << "An error occurred during creation of output transcoder. Msg is:" << '\n'

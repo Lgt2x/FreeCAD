@@ -2,11 +2,12 @@
 
 #include "XMLParser.h"
 
-#include <iostream>
+#include <algorithm>
+#include <format>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
-#include <format>
 
 #include <xercesc/dom/DOM.hpp>
 #include <xercesc/dom/DOMDocument.hpp>
@@ -20,19 +21,118 @@
 #include <xercesc/parsers/XercesDOMParser.hpp>
 #include <xercesc/sax/EntityResolver.hpp>
 #include <xercesc/sax/ErrorHandler.hpp>
+#include <xercesc/sax/InputSource.hpp>
+#include <xercesc/sax/SAXException.hpp>
 #include <xercesc/sax/SAXParseException.hpp>
+#include <xercesc/util/BinInputStream.hpp>
+#include <xercesc/util/PlatformUtils.hpp>
+#include <xercesc/util/SecurityManager.hpp>
+#include <xercesc/util/TransService.hpp>
 #include <xercesc/util/XMLException.hpp>
+#include <xercesc/util/XMLUni.hpp>
 #include <xercesc/util/XercesDefs.hpp>
 #include <xercesc/util/XercesVersion.hpp>
 
 
 #include "Exception.h"
-#include "XMLTools.h"
 
 using namespace XERCES_CPP_NAMESPACE;
 
 namespace
 {
+
+bool xmlInitialized {false};
+
+std::string toUTF8(const XMLCh* text)
+{
+    if (!text) {
+        return {};
+    }
+    const TranscodeToStr converted(text, "UTF-8");
+    return {reinterpret_cast<const char*>(converted.str()), converted.length()};
+}
+
+std::basic_string<XMLCh> fromUTF8(std::string_view text)
+{
+    const TranscodeFromStr converted(
+        reinterpret_cast<const XMLByte*>(text.empty() ? "" : text.data()),
+        text.size(),
+        "UTF-8"
+    );
+    return {converted.str(), converted.length()};
+}
+
+template<typename T>
+// RAII utility to release Xerces object when out of scope
+struct XMLRelease
+{
+    void operator()(T* object) const
+    {
+        if (object) {
+            object->release();
+        }
+    }
+};
+
+class XMLStreamInput: public BinInputStream
+{
+public:
+    explicit XMLStreamInput(std::istream& input)
+        : input(input)
+    {}
+
+    XMLFilePos curPos() const override
+    {
+        return position;
+    }
+
+    XMLSize_t readBytes(XMLByte* const buffer, const XMLSize_t size) override
+    {
+        const auto count = static_cast<std::streamsize>(
+            std::min<XMLSize_t>(size, std::numeric_limits<std::streamsize>::max())
+        );
+        try {
+            input.read(reinterpret_cast<char*>(buffer), count);
+        }
+        catch (const std::ios_base::failure&) {
+            if (!input.eof() || input.bad()) {
+                throw Base::XMLBaseException("Failed to read XML stream");
+            }
+        }
+        if (input.bad() || (input.fail() && !input.eof())) {
+            throw Base::XMLBaseException("Failed to read XML stream");
+        }
+        const auto read = static_cast<XMLSize_t>(input.gcount());
+        position += read;
+        return read;
+    }
+
+    const XMLCh* getContentType() const override
+    {
+        return nullptr;
+    }
+
+private:
+    std::istream& input;
+    XMLFilePos position {0};
+};
+
+class XMLStreamSource: public InputSource
+{
+public:
+    explicit XMLStreamSource(std::istream& input)
+        : InputSource("(stream)")
+        , input(input)
+    {}
+
+    BinInputStream* makeStream() const override
+    {
+        return new XMLStreamInput(input);
+    }
+
+private:
+    std::istream& input;
+};
 
 /**
  * Custom error handler, stores errors and fatal errors,
@@ -68,9 +168,9 @@ private:
     void handleError(const SAXParseException& toCatch, const std::string& errorType)
     {
         std::stringstream str;
-        str << errorType << " at file \"" << StrX(toCatch.getSystemId()) << "\", line "
+        str << errorType << " at file \"" << toUTF8(toCatch.getSystemId()) << "\", line "
             << toCatch.getLineNumber() << ", column " << toCatch.getColumnNumber()
-            << "\n   Message: " << StrX(toCatch.getMessage()) << "\n";
+            << "\n   Message: " << toUTF8(toCatch.getMessage()) << "\n";
         errors.emplace_back(str.str());
     }
 };
@@ -85,9 +185,7 @@ public:
     bool handleError(const DOMError& domError) override
     {
         // Display whatever error message passed from the serializer
-        char* msg = XMLString::transcode(domError.getMessage());
-        errors.emplace_back(msg);
-        XMLString::release(&msg);
+        errors.emplace_back(toUTF8(domError.getMessage()));
 
         // Instructs the serializer to continue serialization if possible.
         return true;
@@ -119,12 +217,12 @@ std::unique_ptr<Base::XMLElement> toXMLElement(DOMNode* document)
     if (!document) {
         return element;
     }
-    element->tag = StrX(document->getNodeName()).c_str();
+    element->tag = toUTF8(document->getNodeName());
     if (document->hasAttributes()) {
         DOMNamedNodeMap* attrs = document->getAttributes();
         for (XMLSize_t i = 0; i < attrs->getLength(); i++) {
             DOMNode* attr = attrs->item(i);
-            element->attrs[StrX(attr->getNodeName()).c_str()] = StrX(attr->getNodeValue()).c_str();
+            element->attrs[toUTF8(attr->getNodeName())] = toUTF8(attr->getNodeValue());
         }
     }
 
@@ -136,7 +234,8 @@ std::unique_ptr<Base::XMLElement> toXMLElement(DOMNode* document)
                 element->children.emplace_back(::toXMLElement(child));
                 break;
             case DOMNode::TEXT_NODE:
-                element->content = StrXUTF8(child->getNodeValue()).c_str();
+            case DOMNode::CDATA_SECTION_NODE:
+                element->content += toUTF8(child->getNodeValue());
                 break;
             default:
                 break;
@@ -148,18 +247,13 @@ std::unique_ptr<Base::XMLElement> toXMLElement(DOMNode* document)
 void toDOMDocument(const Base::XMLElement& source, DOMElement* root)
 {
     for (const auto& attr : source.attrs) {
-        root->setAttribute(
-            XStr(attr.first.c_str()).unicodeForm(),
-            XStr(attr.second.c_str()).unicodeForm()
-        );
+        root->setAttribute(fromUTF8(attr.first).c_str(), fromUTF8(attr.second).c_str());
     }
     if (!source.content.empty()) {
-        root->setTextContent(XUTF8Str(source.content.c_str()).unicodeForm());
+        root->setTextContent(fromUTF8(source.content).c_str());
     }
     for (const auto& child : source.children) {
-        auto* childNode = root->getOwnerDocument()->createElement(
-            XStr(child->tag.c_str()).unicodeForm()
-        );
+        auto* childNode = root->getOwnerDocument()->createElement(fromUTF8(child->tag).c_str());
         root->appendChild(childNode);
         ::toDOMDocument(*child, childNode);
     }
@@ -171,15 +265,16 @@ void saveDocumentToTarget(DOMDocument* doc, XMLFormatTarget* myFormTarget)
         return;
     }
 
-    DOMImplementation* impl = DOMImplementationRegistry::getDOMImplementation(
-        XUTF8StrLiteral("LS").unicodeForm()
-    );
-    DOMLSSerializer* theSerializer = static_cast<DOMImplementationLS*>(impl)->createLSSerializer();
-    DOMLSOutput* theOutput = static_cast<DOMImplementationLS*>(impl)->createLSOutput();
-
+    DOMImplementation* impl = DOMImplementationRegistry::getDOMImplementation(fromUTF8("LS").c_str());
     // Plug in our own error handler
     DOMPrintErrorHandler myErrorHandler;
-    DOMConfiguration* config = theSerializer->getDomConfig();
+    std::unique_ptr<DOMLSSerializer, XMLRelease<DOMLSSerializer>> serializer {
+        static_cast<DOMImplementationLS*>(impl)->createLSSerializer()
+    };
+    std::unique_ptr<DOMLSOutput, XMLRelease<DOMLSOutput>> output {
+        static_cast<DOMImplementationLS*>(impl)->createLSOutput()
+    };
+    DOMConfiguration* config = serializer->getDomConfig();
 
     config->setParameter(XMLUni::fgDOMErrorHandler, &myErrorHandler);
 
@@ -196,11 +291,52 @@ void saveDocumentToTarget(DOMDocument* doc, XMLFormatTarget* myFormTarget)
         config->setParameter(XMLUni::fgDOMWRTFormatPrettyPrint, true);
     }
 
-    theOutput->setByteStream(myFormTarget);
-    theSerializer->write(doc, theOutput);
+    output->setByteStream(myFormTarget);
+    output->setEncoding(fromUTF8("UTF-8").c_str());
+    if (!serializer->write(doc, output.get()) || !myErrorHandler.getErrors().empty()) {
+        throw Base::XMLBaseException("Failed to serialize XML document");
+    }
+}
 
-    theOutput->release();
-    theSerializer->release();
+std::unique_ptr<Base::XMLElement> parseXMLSource(const InputSource& source)
+{
+    try {
+        DOMTreeErrorReporter errReporter;
+        // Xerces borrows the security manager; keep it alive until the parser is destroyed.
+        SecurityManager securityManager;
+        securityManager.setEntityExpansionLimit(0);
+        XercesDOMParser parser;
+        parser.setDisableDefaultEntityResolution(true);
+        parser.setLoadExternalDTD(false);
+        parser.setSecurityManager(&securityManager);
+        parser.setErrorHandler(&errReporter);
+        parser.parse(source);
+
+        const auto errors = errReporter.getErrors();
+        if (!errors.empty()) {
+            std::ostringstream message;
+            message << "An error occurred during parsing: ";
+            for (const auto& error : errors) {
+                message << error << '\n';
+            }
+            throw Base::XMLBaseException(message.str());
+        }
+
+        auto* document = parser.getDocument();
+        if (!document || !document->getDocumentElement()) {
+            throw Base::XMLBaseException("Malformed document: Invalid document");
+        }
+        return toXMLElement(document->getDocumentElement());
+    }
+    catch (const XMLException& e) {
+        throw Base::XMLBaseException(toUTF8(e.getMessage()));
+    }
+    catch (const SAXException& e) {
+        throw Base::XMLBaseException(toUTF8(e.getMessage()));
+    }
+    catch (const DOMException& e) {
+        throw Base::XMLBaseException(toUTF8(e.getMessage()));
+    }
 }
 }  // namespace
 
@@ -224,49 +360,92 @@ std::unique_ptr<XMLElement> XMLElement::clone() const
     return result;
 }
 
+void InitializeXML()
+{
+    if (!xmlInitialized) {
+        try {
+            XMLPlatformUtils::Initialize();
+        }
+        catch (const XMLException&) {
+            throw XMLBaseException("Failed to initialize XML backend");
+        }
+        xmlInitialized = true;
+    }
+}
+
+void TerminateXML()
+{
+    if (xmlInitialized) {
+        XMLPlatformUtils::Terminate();
+        xmlInitialized = false;
+    }
+}
+
+std::string EscapeXML(std::string_view input)
+{
+    std::string output;
+    output.reserve(input.size());
+    for (const char ch : input) {
+        switch (ch) {
+            case '&':
+                output.append("&amp;");
+                break;
+            case '<':
+                output.append("&lt;");
+                break;
+            case '>':
+                output.append("&gt;");
+                break;
+            case '"':
+                output.append("&quot;");
+                break;
+            case '\'':
+                output.append("&apos;");
+                break;
+            default:
+                output.push_back(ch);
+                break;
+        }
+    }
+    return output;
+}
+
+std::unique_ptr<XMLElement> ParseXMLBytes(std::string_view bytes)
+{
+    InitializeXML();
+    const MemBufInputSource source(
+        reinterpret_cast<const XMLByte*>(bytes.empty() ? "" : bytes.data()),
+        bytes.size(),
+        "(memory)"
+    );
+    return parseXMLSource(source);
+}
+
+std::unique_ptr<XMLElement> ParseXMLStream(std::istream& input)
+{
+    InitializeXML();
+    const XMLStreamSource source(input);
+    return parseXMLSource(source);
+}
+
 std::unique_ptr<XMLElement> ParseXMLFile(const fs::path& path)
 {
     try {
-        XMLTools::initialize();
+        InitializeXML();
 
 #if defined(FC_OS_WIN32)
         std::wstring name = path.wstring();
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         LocalFileInputSource inputSource(reinterpret_cast<const XMLCh*>(name.c_str()));
 #else
-        LocalFileInputSource inputSource(XStr(path.string().c_str()).unicodeForm());
+        LocalFileInputSource inputSource(fromUTF8(path.string()).c_str());
 #endif
 
-        XercesDOMParser parser;
-        XMLTools::disableEntities(parser);
-        DOMTreeErrorReporter errReporter {};
-        parser.setErrorHandler(&errReporter);
-        parser.parse(inputSource);
-
-        DOMDocument* document = parser.adoptDocument();
-
-        if (!document || !document->getDocumentElement()) {
-            throw XMLBaseException("Malformed document: Invalid document");
-        }
-
-        if (!errReporter.getErrors().empty()) {
-            std::stringstream errorMessage;
-            errorMessage << "An error occured during the parsing of the XML file " << path << ": ";
-            for (auto& err : errReporter.getErrors()) {
-                errorMessage << err << "\n";
-            }
-            throw XMLBaseException {errorMessage.str()};
-        }
-
-        DOMElement* rootElement = document->getDocumentElement();
-        auto xmlContent = ::toXMLElement(rootElement);
-        document->release();
-
-        return xmlContent;
+        return parseXMLSource(inputSource);
     }
     catch (const XMLException& e) {
         throw XMLBaseException {
-            std::format("An error occurred during parsing: {}", StrX(e.getMessage()).c_str())
+            std::format("An error occurred during parsing: {}", toUTF8(e.getMessage()))
         };
     }
     catch (const DOMException& e) {
@@ -274,25 +453,45 @@ std::unique_ptr<XMLElement> ParseXMLFile(const fs::path& path)
             std::format("A DOM error occurred during parsing. DOMException code: {}", e.code)
         };
     }
-
-    return ::toXMLElement(nullptr);  // technically unreachable
 }
 
-void SaveXMLFile(const fs::path& path, const XMLElement& xmlTree)
+std::string SaveXMLToString(const XMLElement& xmlTree)
 {
     try {
-        XMLTools::initialize();
+        InitializeXML();
+        auto* impl = DOMImplementationRegistry::getDOMImplementation(fromUTF8("Core LS").c_str());
+        std::unique_ptr<DOMDocument, XMLRelease<DOMDocument>> document {
+            impl->createDocument(nullptr, fromUTF8(xmlTree.tag).c_str(), nullptr)
+        };
+        toDOMDocument(xmlTree, document->getDocumentElement());
+        MemBufFormatTarget target;
+        ::saveDocumentToTarget(document.get(), &target);
+        return {reinterpret_cast<const char*>(target.getRawBuffer()), target.getLen()};
+    }
+    catch (const XMLException& e) {
+        throw XMLBaseException(toUTF8(e.getMessage()));
+    }
+    catch (const DOMException& e) {
+        throw XMLBaseException(toUTF8(e.getMessage()));
+    }
+}
+
+void SaveXMLToFile(const fs::path& path, const XMLElement& xmlTree)
+{
+    try {
+        InitializeXML();
 
         DOMImplementation* impl = DOMImplementationRegistry::getDOMImplementation(
-            XUTF8StrLiteral("Core LS").unicodeForm()
+            fromUTF8("Core LS").c_str()
         );
-        DOMDocument* doc
-            = impl->createDocument(nullptr, XStr(xmlTree.tag.c_str()).unicodeForm(), nullptr);
+        std::unique_ptr<DOMDocument, XMLRelease<DOMDocument>> doc {
+            impl->createDocument(nullptr, fromUTF8(xmlTree.tag).c_str(), nullptr)
+        };
         DOMElement* root = doc->getDocumentElement();
 
         ::toDOMDocument(xmlTree, root);
 
-#if defined(FC_OS_WIN32)
+#ifdef FC_OS_WIN32
         std::wstring name = path.wstring();
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         LocalFileFormatTarget myFormTarget {reinterpret_cast<const XMLCh*>(name.c_str())};
@@ -300,14 +499,16 @@ void SaveXMLFile(const fs::path& path, const XMLElement& xmlTree)
         LocalFileFormatTarget myFormTarget {LocalFileFormatTarget(path.string().c_str())};
 #endif
 
-        ::saveDocumentToTarget(doc, &myFormTarget);
-        doc->release();
+        ::saveDocumentToTarget(doc.get(), &myFormTarget);
     }
     catch (XMLException& e) {
         throw Base::XMLBaseException {std::format(
             "An error occurred during creation of output transcoder. Msg is:\n{}\n",
-            StrX(e.getMessage()).c_str()
+            toUTF8(e.getMessage())
         )};
+    }
+    catch (const DOMException& e) {
+        throw XMLBaseException(toUTF8(e.getMessage()));
     }
 }
 
@@ -317,13 +518,14 @@ std::optional<std::vector<std::string>> CheckXMLDocument(
 )
 {
     try {
-        XMLTools::initialize();
+        InitializeXML();
 
         DOMImplementation* impl = DOMImplementationRegistry::getDOMImplementation(
-            XUTF8StrLiteral("Core LS").unicodeForm()
+            fromUTF8("Core LS").c_str()
         );
-        DOMDocument* doc
-            = impl->createDocument(nullptr, XStr(xmlTree.tag.c_str()).unicodeForm(), nullptr);
+        std::unique_ptr<DOMDocument, XMLRelease<DOMDocument>> doc {
+            impl->createDocument(nullptr, fromUTF8(xmlTree.tag).c_str(), nullptr)
+        };
         DOMElement* root = doc->getDocumentElement();
 
         ::toDOMDocument(xmlTree, root);
@@ -336,8 +538,7 @@ std::optional<std::vector<std::string>> CheckXMLDocument(
         // to a file once it receives any thing from the serializer.
         //
         MemBufFormatTarget myFormTarget;
-        ::saveDocumentToTarget(doc, &myFormTarget);
-        doc->release();
+        ::saveDocumentToTarget(doc.get(), &myFormTarget);
 
         // Either use the file saved on disk or write the current XML into a buffer in memory
         MemBufInputSource xmlFile(myFormTarget.getRawBuffer(), myFormTarget.getLen(), "(memory)");
@@ -379,8 +580,14 @@ std::optional<std::vector<std::string>> CheckXMLDocument(
     }
     catch (XMLException& e) {
         return std::vector<std::string> {
-            std::format("An error occurred while checking document: {}", StrX(e.getMessage()).c_str())
+            std::format("An error occurred while checking document: {}", toUTF8(e.getMessage()))
         };
+    }
+    catch (const DOMException& e) {
+        return std::vector<std::string> {toUTF8(e.getMessage())};
+    }
+    catch (const XMLBaseException& e) {
+        return std::vector<std::string> {e.what()};
     }
     return std::nullopt;
 }

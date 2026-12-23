@@ -50,7 +50,6 @@ add_executable(Base_tests_run
         ViewProj.cpp
         Writer.cpp
         XMLParser.cpp
-        XMLTools.cpp
 )
 
 setup_qt_test(InventorBuilder)

@@ -31,6 +31,7 @@
 #include <xercesc/util/XMLUni.hpp>
 
 #include "Exception.h"
+#include "XMLParser.h"
 #include "XMLTools.h"
 
 using namespace XERCES_CPP_NAMESPACE;
@@ -69,92 +70,35 @@ void XMLTools::disableEntities(DOMLSParser& parser)
     config->setParameter(XMLUni::fgXercesSecurityManager, noEntityExpansion());
 }
 
-std::unique_ptr<XMLTranscoder> XMLTools::transcoder;  // NOLINT
-
 void XMLTools::initialize()
 {
-    if (!transcoder) {
-        XMLPlatformUtils::Initialize();
-        XMLTransService::Codes res {};
-        transcoder.reset(
-            XMLPlatformUtils::fgTransService
-                ->makeNewTranscoderFor(XMLRecognizer::UTF_8, res, 4096, XMLPlatformUtils::fgMemoryManager)
-        );
-        if (res != XMLTransService::Ok) {
-            throw Base::UnicodeError("Can't create transcoder");
-        }
-    }
+    Base::InitializeXML();
 }
 
 std::string XMLTools::toStdString(const XMLCh* const toTranscode)
 {
-    std::string str;
-
     initialize();
-
-    // char outBuff[128];
-    static XMLByte outBuff[128];
-    XMLSize_t outputLength = 0;
-    XMLSize_t eaten = 0;
-    XMLSize_t offset = 0;
-    XMLSize_t inputLength = XMLString::stringLen(toTranscode);
-
-    while (inputLength) {
-        outputLength = transcoder->transcodeTo(
-            toTranscode + offset,
-            inputLength,
-            outBuff,
-            128,
-            eaten,
-            XMLTranscoder::UnRep_RepChar
-        );
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-        str.append(reinterpret_cast<const char*>(outBuff), outputLength);
-        offset += eaten;
-        inputLength -= eaten;
-
-        //  Bail out if nothing more was produced
-        if (outputLength == 0) {
-            break;
-        }
+    if (!toTranscode) {
+        return {};
     }
-
-    return str;
+    const TranscodeToStr converted(toTranscode, "UTF-8");
+    return {reinterpret_cast<const char*>(converted.str()), converted.length()};
 }
 
 std::basic_string<XMLCh> XMLTools::toXMLString(const char* const fromTranscode)
 {
-    std::basic_string<XMLCh> str;
     if (!fromTranscode) {
-        return str;
+        return {};
     }
 
     initialize();
 
-    static XMLCh outBuff[128];
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-    const XMLByte* xmlBytes = reinterpret_cast<const XMLByte*>(fromTranscode);
-    XMLSize_t outputLength = 0;
-    XMLSize_t eaten = 0;
-    XMLSize_t offset = 0;
-    XMLSize_t inputLength = std::string(fromTranscode).size();
-
-    unsigned char* charSizes = new unsigned char[inputLength];
-    while (inputLength) {
-        outputLength
-            = transcoder->transcodeFrom(xmlBytes + offset, inputLength, outBuff, 128, eaten, charSizes);
-        str.append(outBuff, outputLength);
-        offset += eaten;
-        inputLength -= eaten;
-
-        //  Bail out if nothing more was produced
-        if (outputLength == 0) {
-            break;
-        }
-    }
-
-    delete[] charSizes;
-    return str;
+    const TranscodeFromStr converted(
+        reinterpret_cast<const XMLByte*>(fromTranscode),
+        XMLString::stringLen(fromTranscode),
+        "UTF-8"
+    );
+    return {converted.str(), converted.length()};
 }
 
 /*!
@@ -168,39 +112,12 @@ std::basic_string<XMLCh> XMLTools::toXMLString(const char* const fromTranscode)
  */
 std::string XMLTools::escapeXml(const std::string& input)
 {
-    std::string output;
-    output.reserve(input.size());
-    for (char ch : input) {
-        switch (ch) {
-            case '&':
-                output.append("&amp;");
-                break;
-            case '<':
-                output.append("&lt;");
-                break;
-            case '>':
-                output.append("&gt;");
-                break;
-            case '"':
-                output.append("&quot;");
-                break;
-            case '\'':
-                output.append("&apos;");
-                break;
-            default:
-                output.push_back(ch);
-                break;
-        }
-    }
-    return output;
+    return Base::EscapeXML(input);
 }
 
 void XMLTools::terminate()
 {
-    if (transcoder) {
-        transcoder.reset();
-        XMLPlatformUtils::Terminate();
-    }
+    Base::TerminateXML();
 }
 
 void* XStrMemoryManager::allocate(XMLSize_t size)

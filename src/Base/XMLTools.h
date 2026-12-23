@@ -60,9 +60,6 @@ public:
     static void disableEntities(XERCES_CPP_NAMESPACE::XercesDOMParser& parser);
     /// \copydoc disableEntities(XERCES_CPP_NAMESPACE::XercesDOMParser&)
     static void disableEntities(XERCES_CPP_NAMESPACE::DOMLSParser& parser);
-
-private:
-    static std::unique_ptr<XERCES_CPP_NAMESPACE::XMLTranscoder> transcoder;  // NOLINT
 };
 
 // Helper class for XStrLiteral macro

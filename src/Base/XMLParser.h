@@ -3,9 +3,11 @@
 #pragma once
 
 #include <filesystem>
+#include <iosfwd>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <map>
 
@@ -31,7 +33,7 @@ struct BaseExport XMLElement
     std::string tag;
     std::map<std::string, std::string> attrs;
     std::vector<std::unique_ptr<XMLElement>> children;
-    std::string content;
+    std::string content;  // Concatenated direct text and CDATA
 
     // Disable costly recursive copies
     FC_DISABLE_COPY(XMLElement)
@@ -44,16 +46,57 @@ struct BaseExport XMLElement
 };
 
 /**
+ * Initialize the XML backend, safe to call multiple times.
+ * Done automatically when calling parse/save fuctions
+ */
+BaseExport void InitializeXML();
+
+/**
+ * Release the XML backend.
+ */
+BaseExport void TerminateXML();
+
+/**
+ * Escape &, <, >, ' and " in UTF-8 text
+ */
+BaseExport std::string EscapeXML(std::string_view input);
+
+/** @name XML parsing */
+///@{
+
+/**
+ * Parse XML bytes using the document's declared encoding (UTF-8 by default).
+ * Throws XMLBaseException on malformed XML. External resources and entity expansion are disabled.
+ */
+BaseExport std::unique_ptr<XMLElement> ParseXMLBytes(std::string_view bytes);
+
+/**
+ * Parse from the stream's current position without seeking or taking ownership of it.
+ * The stream must remain readable for the call. Throws XMLBaseException on XML or I/O errors.
+ */
+BaseExport std::unique_ptr<XMLElement> ParseXMLStream(std::istream& input);
+
+/**
  * Parse an XML document stored on disk.
  * Throws `XMLBaseException` on error.
  */
 BaseExport std::unique_ptr<XMLElement> ParseXMLFile(const fs::path& path);
 
+///@}
+
+/** @name XML serialization */
+///@{
+
+/// Serialize as UTF-8 XML, escaping content (including text originally read from CDATA).
+BaseExport std::string SaveXMLToString(const XMLElement& xmlTree);
+
 /**
  * Save an XML document to disk.
  * Throws `XMLBaseException` on error.
  */
-BaseExport void SaveXMLFile(const fs::path& path, const XMLElement& xmlTree);
+BaseExport void SaveXMLToFile(const fs::path& path, const XMLElement& xmlTree);
+
+///@}
 
 /**
  * Verify the conformance of an XML document to an XSD schema.
