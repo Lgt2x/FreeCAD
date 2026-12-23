@@ -30,10 +30,16 @@ struct BaseExport XMLElement
     XMLElement() = default;
     ~XMLElement() = default;
 
-    std::string tag;
+    std::string tag;           // Qualified name, including any namespace prefix.
+    std::string namespaceURI;  // Empty for an element outside a namespace.
     std::map<std::string, std::string> attrs;
+    /// Namespace URIs keyed by qualified attribute name; unqualified attributes need no entry.
+    /// Set these URIs and namespaceURI when constructing namespaced nodes.
+    std::map<std::string, std::string> attributeNamespaces;
     std::vector<std::unique_ptr<XMLElement>> children;
     std::string content;  // Concatenated direct text and CDATA
+
+    std::string_view localName() const;
 
     // Disable costly recursive copies
     FC_DISABLE_COPY(XMLElement)
@@ -66,7 +72,8 @@ BaseExport std::string EscapeXML(std::string_view input);
 
 /**
  * Parse XML bytes using the document's declared encoding (UTF-8 by default).
- * Throws XMLBaseException on malformed XML. External resources and entity expansion are disabled.
+ * Namespace-aware; throws XMLBaseException on malformed XML or any DTD declaration.
+ * External resources are never loaded.
  */
 BaseExport std::unique_ptr<XMLElement> ParseXMLBytes(std::string_view bytes);
 
@@ -88,6 +95,7 @@ BaseExport std::unique_ptr<XMLElement> ParseXMLFile(const fs::path& path);
 ///@{
 
 /// Serialize as UTF-8 XML, escaping content (including text originally read from CDATA).
+/// Throws XMLBaseException for invalid UTF-8, XML 1.0 characters or names.
 BaseExport std::string SaveXMLToString(const XMLElement& xmlTree);
 
 /**
@@ -100,6 +108,7 @@ BaseExport void SaveXMLToFile(const fs::path& path, const XMLElement& xmlTree);
 
 /**
  * Verify the conformance of an XML document to an XSD schema.
+ * Only the supplied schema is used; external resources and DTDs are rejected.
  * Return std::nullopt on success, or a list of errors on failure.
  */
 BaseExport std::optional<std::vector<std::string>> CheckXMLDocument(

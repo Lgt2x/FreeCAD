@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <sstream>
 #include <gtest/gtest.h>
 
@@ -81,7 +82,7 @@ TEST_F(XMLParserTest, TestLoadInvalidDocument)
     EXPECT_THROW({ auto parsedXML = Base::ParseXMLFile(tmpfile); }, Base::XMLBaseException);
 }
 
-TEST_F(XMLParserTest, TestDoesNotLoadExternalDTD)
+TEST_F(XMLParserTest, TestRejectsExternalDTD)
 {
     const fs::path dtdFile = writeXMLFile(R"(<!ATTLIST FCParameters injected CDATA "external">)");
     const fs::path xmlFile = writeXMLFile(
@@ -90,8 +91,7 @@ TEST_F(XMLParserTest, TestDoesNotLoadExternalDTD)
           "<FCParameters/>"
     );
 
-    const auto parsedXML = Base::ParseXMLFile(xmlFile);
-    EXPECT_FALSE(parsedXML->attrs.contains("injected"));
+    EXPECT_THROW(Base::ParseXMLFile(xmlFile), Base::XMLBaseException);
     fs::remove(xmlFile);
     fs::remove(dtdFile);
 }
@@ -462,4 +462,262 @@ TEST_F(XMLParserTest, SharedLifecycle)
     EXPECT_EQ(XMLTools::toStdString(XMLTools::toXMLString("text").c_str()), "text");
     XMLTools::terminate();
     EXPECT_EQ(Base::ParseXMLBytes(Base::SaveXMLToString(*tree))->content, "text");
+}
+
+TEST_F(XMLParserTest, RejectInternalDTD)
+{
+    const std::string xml = "<!DOCTYPE root [<!ATTLIST root value CDATA 'default'>]><root/>";
+    EXPECT_THROW(Base::ParseXMLBytes(xml), Base::XMLBaseException);
+    std::istringstream input(xml);
+    EXPECT_THROW(Base::ParseXMLStream(input), Base::XMLBaseException);
+    const auto path = writeXMLFile(xml);
+    EXPECT_THROW(Base::ParseXMLFile(path), Base::XMLBaseException);
+    fs::remove(path);
+    EXPECT_EQ(
+        Base::ParseXMLBytes("<root><![CDATA[<!DOCTYPE root>]]></root>")->content,
+        "<!DOCTYPE root>"
+    );
+}
+
+TEST_F(XMLParserTest, RejectInvalidXMLStrings)
+{
+    const std::vector<std::string> invalid {
+        std::string("a\0b", 3),
+        "a\x01"
+        "b",
+        "a\xEF\xBF\xBE"
+        "b",  // U+FFFE is not an XML 1.0 character.
+        "a\xC3"
+        "b"  // Invalid UTF-8.
+    };
+    for (const auto& value : invalid) {
+        Base::XMLElement tree;
+        tree.tag = "root";
+        tree.content = value;
+        EXPECT_THROW(Base::SaveXMLToString(tree), Base::XMLBaseException);
+        tree.content.clear();
+        tree.attrs["value"] = value;
+        EXPECT_THROW(Base::SaveXMLToString(tree), Base::XMLBaseException);
+        tree.attrs.clear();
+        tree.attrs[value] = "text";
+        EXPECT_THROW(Base::SaveXMLToString(tree), Base::XMLBaseException);
+        tree.attrs.clear();
+        tree.tag = value;
+        EXPECT_THROW(Base::SaveXMLToString(tree), Base::XMLBaseException);
+    }
+}
+
+TEST_F(XMLParserTest, RejectInvalidStringsBeforeOpeningOutputFile)
+{
+    Base::XMLElement tree;
+    tree.tag = "root";
+    tree.content = std::string("a\0b", 3);
+    const auto path = writeXMLFile("original");
+    EXPECT_THROW(Base::SaveXMLToFile(path, tree), Base::XMLBaseException);
+    std::ifstream input(path);
+    std::string content;
+    input >> content;
+    EXPECT_EQ(content, "original");
+    input.close();
+    EXPECT_TRUE(
+        Base::CheckXMLDocument(
+            tree,
+            "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>"
+            "<xs:element name='root' type='xs:string'/></xs:schema>"
+        )
+            .has_value()
+    );
+    fs::remove(path);
+}
+
+TEST_F(XMLParserTest, NormalizeStreamBufferExceptions)
+{
+    struct Buffer: std::streambuf
+    {
+        std::streamsize xsgetn(char*, std::streamsize) override
+        {
+            throw std::runtime_error("Underlying I/O failure");
+        }
+    };
+    for (const bool exceptions : {false, true}) {
+        Buffer buffer;
+        std::istream input(&buffer);
+        if (exceptions) {
+            input.exceptions(std::ios::badbit);
+        }
+        EXPECT_THROW(Base::ParseXMLStream(input), Base::XMLBaseException);
+    }
+}
+
+TEST_F(XMLParserTest, RejectExternalSchemaResources)
+{
+    const auto included = writeXMLFile(
+        "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>"
+        "<xs:simpleType name='ExternalType'><xs:restriction base='xs:string'/>"
+        "</xs:simpleType></xs:schema>"
+    );
+    const auto tree = Base::ParseXMLBytes("<root>text</root>");
+    const auto result = Base::CheckXMLDocument(
+        *tree,
+        "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>"
+        "<xs:include schemaLocation='"
+            + fileUrl(included)
+            + "'/>"
+              "<xs:element name='root' type='ExternalType'/></xs:schema>"
+    );
+    EXPECT_TRUE(result.has_value());
+    fs::remove(included);
+}
+
+TEST_F(XMLParserTest, RejectDTDInSchema)
+{
+    const auto tree = Base::ParseXMLBytes("<root>text</root>");
+    const auto result = Base::CheckXMLDocument(
+        *tree,
+        "<!DOCTYPE xs:schema [<!ENTITY text 'text'>]>"
+        "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>"
+        "<xs:element name='root' type='xs:string'/></xs:schema>"
+    );
+    EXPECT_TRUE(result.has_value());
+}
+
+TEST_F(XMLParserTest, RejectUndeclaredNamespacePrefixes)
+{
+    EXPECT_THROW(Base::ParseXMLBytes("<p:root/>"), Base::XMLBaseException);
+    EXPECT_THROW(Base::ParseXMLBytes("<root p:value='text'/>"), Base::XMLBaseException);
+}
+
+TEST_F(XMLParserTest, PreserveNamespacesAndCloneSubtree)
+{
+    auto tree = Base::ParseXMLBytes(
+        "<root xmlns='urn:default' xmlns:p='urn:element' xmlns:q='urn:attribute'>"
+        "<p:child q:value='text' plain='plain'/></root>"
+    );
+    EXPECT_EQ(tree->namespaceURI, "urn:default");
+    EXPECT_EQ(tree->localName(), "root");
+    ASSERT_EQ(tree->children.size(), 1);
+    const auto clone = tree->children[0]->clone();
+    EXPECT_EQ(clone->tag, "p:child");
+    EXPECT_EQ(clone->localName(), "child");
+    EXPECT_EQ(clone->namespaceURI, "urn:element");
+    EXPECT_EQ(clone->attributeNamespaces.at("q:value"), "urn:attribute");
+    EXPECT_FALSE(clone->attributeNamespaces.contains("plain"));
+
+    // The subtree must retain inherited namespaces without retaining its parent.
+    tree.reset();
+    const auto parsed = Base::ParseXMLBytes(Base::SaveXMLToString(*clone));
+    EXPECT_EQ(parsed->namespaceURI, clone->namespaceURI);
+    EXPECT_EQ(parsed->attributeNamespaces.at("q:value"), "urn:attribute");
+    EXPECT_EQ(parsed->attrs.at("q:value"), "text");
+    EXPECT_EQ(parsed->attrs.at("plain"), "plain");
+}
+
+TEST_F(XMLParserTest, ConstructNamespacedTree)
+{
+    Base::XMLElement tree;
+    tree.tag = "p:root";
+    tree.namespaceURI = "urn:element";
+    tree.attrs["q:value"] = "text";
+    tree.attributeNamespaces["q:value"] = "urn:attribute";
+    tree.attrs["xml:lang"] = "en";
+    auto child = std::make_unique<Base::XMLElement>();
+    child->tag = "child";
+    tree.children.push_back(std::move(child));
+    const auto parsed = Base::ParseXMLBytes(Base::SaveXMLToString(tree));
+    EXPECT_EQ(parsed->namespaceURI, "urn:element");
+    EXPECT_EQ(parsed->attributeNamespaces.at("q:value"), "urn:attribute");
+    EXPECT_EQ(parsed->attrs.at("xml:lang"), "en");
+    ASSERT_EQ(parsed->children.size(), 1);
+    EXPECT_TRUE(parsed->children[0]->namespaceURI.empty());
+    const auto path = Base::FileInfo::getTempFileName();
+    Base::SaveXMLToFile(path, tree);
+    const auto fromFile = Base::ParseXMLFile(path);
+    EXPECT_EQ(fromFile->namespaceURI, "urn:element");
+    EXPECT_EQ(fromFile->attributeNamespaces.at("q:value"), "urn:attribute");
+    fs::remove(path);
+}
+
+TEST_F(XMLParserTest, PreserveDefaultNamespaceReset)
+{
+    const auto tree = Base::ParseXMLBytes(
+        "<root xmlns='urn:default'><child xmlns=''><nested/></child></root>"
+    );
+    const auto parsed = Base::ParseXMLBytes(Base::SaveXMLToString(*tree));
+    EXPECT_EQ(parsed->namespaceURI, "urn:default");
+    ASSERT_EQ(parsed->children.size(), 1);
+    EXPECT_TRUE(parsed->children[0]->namespaceURI.empty());
+    ASSERT_EQ(parsed->children[0]->children.size(), 1);
+    EXPECT_TRUE(parsed->children[0]->children[0]->namespaceURI.empty());
+}
+
+TEST_F(XMLParserTest, ValidateNamespacedDocument)
+{
+    const auto tree = Base::ParseXMLBytes("<root xmlns='urn:test'>text</root>");
+    const std::string schema
+        = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' targetNamespace='urn:test'>"
+          "<xs:element name='root' type='xs:string'/></xs:schema>";
+    EXPECT_FALSE(Base::CheckXMLDocument(*tree, schema).has_value());
+    tree->tag = "wrong";
+    EXPECT_TRUE(Base::CheckXMLDocument(*tree, schema).has_value());
+}
+
+TEST_F(XMLParserTest, RejectExternalSchemaImport)
+{
+    const auto imported = writeXMLFile(
+        "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' targetNamespace='urn:external'>"
+        "<xs:simpleType name='ExternalType'><xs:restriction base='xs:string'/>"
+        "</xs:simpleType></xs:schema>"
+    );
+    const auto tree = Base::ParseXMLBytes("<root>text</root>");
+    EXPECT_TRUE(
+        Base::CheckXMLDocument(
+            *tree,
+            "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' xmlns:e='urn:external'>"
+            "<xs:import namespace='urn:external' schemaLocation='"
+                + fileUrl(imported)
+                + "'/>"
+                  "<xs:element name='root' type='e:ExternalType'/></xs:schema>"
+        )
+            .has_value()
+    );
+    fs::remove(imported);
+}
+
+TEST_F(XMLParserTest, IgnoreDocumentSchemaLocations)
+{
+    const auto tree = Base::ParseXMLBytes(
+        "<root xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'"
+        " xsi:noNamespaceSchemaLocation='must-not-be-opened.xsd'>text</root>"
+    );
+    EXPECT_FALSE(
+        Base::CheckXMLDocument(
+            *tree,
+            "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'>"
+            "<xs:element name='root' type='xs:string'/></xs:schema>"
+        )
+            .has_value()
+    );
+}
+
+TEST_F(XMLParserTest, SerializeRejectsUnboundPrefixes)
+{
+    Base::XMLElement tree;
+    tree.tag = "p:root";
+    EXPECT_THROW(Base::SaveXMLToString(tree), Base::XMLBaseException);
+    tree.tag = "root";
+    tree.attrs["p:value"] = "text";
+    EXPECT_THROW(Base::SaveXMLToString(tree), Base::XMLBaseException);
+}
+
+TEST_F(XMLParserTest, RejectDuplicateExpandedAttributeNames)
+{
+    EXPECT_THROW(
+        Base::ParseXMLBytes("<root xmlns:p='urn:test' xmlns:q='urn:test' p:a='1' q:a='2'/>"),
+        Base::XMLBaseException
+    );
+    Base::XMLElement tree;
+    tree.tag = "root";
+    tree.attrs = {{"p:a", "1"}, {"q:a", "2"}};
+    tree.attributeNamespaces = {{"p:a", "urn:test"}, {"q:a", "urn:test"}};
+    EXPECT_THROW(Base::SaveXMLToString(tree), Base::XMLBaseException);
 }

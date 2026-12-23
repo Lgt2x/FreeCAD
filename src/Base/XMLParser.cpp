@@ -28,6 +28,7 @@
 #include <xercesc/util/PlatformUtils.hpp>
 #include <xercesc/util/SecurityManager.hpp>
 #include <xercesc/util/TransService.hpp>
+#include <xercesc/util/XMLChar.hpp>
 #include <xercesc/util/XMLException.hpp>
 #include <xercesc/util/XMLUni.hpp>
 #include <xercesc/util/XercesDefs.hpp>
@@ -59,8 +60,50 @@ std::basic_string<XMLCh> fromUTF8(std::string_view text)
         text.size(),
         "UTF-8"
     );
+    for (XMLSize_t i = 0; i < converted.length(); ++i) {
+        const auto ch = converted.str()[i];
+        if (ch >= 0xD800 && ch <= 0xDBFF && i + 1 < converted.length()) {
+            if (XMLChar1_0::isXMLChar(ch, converted.str()[i + 1])) {
+                ++i;
+                continue;
+            }
+        }
+        if (!XMLChar1_0::isXMLChar(ch)) {
+            throw Base::XMLBaseException("Invalid XML 1.0 character");
+        }
+    }
     return {converted.str(), converted.length()};
 }
+
+class ExternalResourceBlocker: public EntityResolver
+{
+public:
+    InputSource* resolveEntity(const XMLCh*, const XMLCh*) override
+    {
+        throw Base::XMLBaseException("External XML resources are not supported");
+    }
+};
+
+class XMLDocumentParser: public XercesDOMParser
+{
+public:
+    XMLDocumentParser(SecurityManager& security, EntityResolver& resolver)
+    {
+        security.setEntityExpansionLimit(0);
+        setSecurityManager(&security);
+        setEntityResolver(&resolver);
+        setDisableDefaultEntityResolution(true);
+        setLoadExternalDTD(false);
+        setDoXInclude(false);
+        setDoNamespaces(true);
+    }
+
+    // Use the callback for compatibility with the oldest supported Xerces versions.
+    void doctypeDecl(const DTDElementDecl&, const XMLCh*, const XMLCh*, bool, bool) override
+    {
+        throw Base::XMLBaseException("Document type declarations are not supported");
+    }
+};
 
 template<typename T>
 // RAII utility to release Xerces object when out of scope
@@ -98,6 +141,15 @@ public:
             if (!input.eof() || input.bad()) {
                 throw Base::XMLBaseException("Failed to read XML stream");
             }
+        }
+        catch (const std::bad_alloc&) {
+            throw;
+        }
+        catch (...) {
+            if (!input.bad()) {
+                throw;
+            }
+            throw Base::XMLBaseException("Failed to read XML stream");
         }
         if (input.bad() || (input.fail() && !input.eof())) {
             throw Base::XMLBaseException("Failed to read XML stream");
@@ -218,11 +270,15 @@ std::unique_ptr<Base::XMLElement> toXMLElement(DOMNode* document)
         return element;
     }
     element->tag = toUTF8(document->getNodeName());
+    element->namespaceURI = toUTF8(document->getNamespaceURI());
     if (document->hasAttributes()) {
         DOMNamedNodeMap* attrs = document->getAttributes();
         for (XMLSize_t i = 0; i < attrs->getLength(); i++) {
             DOMNode* attr = attrs->item(i);
             element->attrs[toUTF8(attr->getNodeName())] = toUTF8(attr->getNodeValue());
+            if (const auto* uri = attr->getNamespaceURI()) {
+                element->attributeNamespaces[toUTF8(attr->getNodeName())] = toUTF8(uri);
+            }
         }
     }
 
@@ -247,16 +303,54 @@ std::unique_ptr<Base::XMLElement> toXMLElement(DOMNode* document)
 void toDOMDocument(const Base::XMLElement& source, DOMElement* root)
 {
     for (const auto& attr : source.attrs) {
-        root->setAttribute(fromUTF8(attr.first).c_str(), fromUTF8(attr.second).c_str());
+        std::string_view uri;
+        if (const auto it = source.attributeNamespaces.find(attr.first);
+            it != source.attributeNamespaces.end()) {
+            uri = it->second;
+        }
+        else if (attr.first == "xmlns" || attr.first.starts_with("xmlns:")) {
+            uri = "http://www.w3.org/2000/xmlns/";
+        }
+        else if (attr.first.starts_with("xml:")) {
+            uri = "http://www.w3.org/XML/1998/namespace";
+        }
+        const auto namespaceName = fromUTF8(uri);
+        const auto colon = attr.first.find(':');
+        const auto localName
+            = std::string_view(attr.first).substr(colon == std::string::npos ? 0 : colon + 1);
+        if (root->hasAttributeNS(namespaceName.c_str(), fromUTF8(localName).c_str())) {
+            throw Base::XMLBaseException("Duplicate attribute namespace and local name");
+        }
+        root->setAttributeNS(
+            namespaceName.c_str(),
+            fromUTF8(attr.first).c_str(),
+            fromUTF8(attr.second).c_str()
+        );
     }
     if (!source.content.empty()) {
         root->setTextContent(fromUTF8(source.content).c_str());
     }
     for (const auto& child : source.children) {
-        auto* childNode = root->getOwnerDocument()->createElement(fromUTF8(child->tag).c_str());
+        auto* childNode = root->getOwnerDocument()->createElementNS(
+            fromUTF8(child->namespaceURI).c_str(),
+            fromUTF8(child->tag).c_str()
+        );
         root->appendChild(childNode);
         ::toDOMDocument(*child, childNode);
     }
+}
+
+std::unique_ptr<DOMDocument, XMLRelease<DOMDocument>> createDOMDocument(const Base::XMLElement& source)
+{
+    auto* impl = DOMImplementationRegistry::getDOMImplementation(fromUTF8("Core LS").c_str());
+    if (source.tag.empty()) {
+        throw Base::XMLBaseException("An XML document must have a root element name");
+    }
+    std::unique_ptr<DOMDocument, XMLRelease<DOMDocument>> document {
+        impl->createDocument(fromUTF8(source.namespaceURI).c_str(), fromUTF8(source.tag).c_str(), nullptr)
+    };
+    toDOMDocument(source, document->getDocumentElement());
+    return document;
 }
 
 void saveDocumentToTarget(DOMDocument* doc, XMLFormatTarget* myFormTarget)
@@ -304,11 +398,8 @@ std::unique_ptr<Base::XMLElement> parseXMLSource(const InputSource& source)
         DOMTreeErrorReporter errReporter;
         // Xerces borrows the security manager; keep it alive until the parser is destroyed.
         SecurityManager securityManager;
-        securityManager.setEntityExpansionLimit(0);
-        XercesDOMParser parser;
-        parser.setDisableDefaultEntityResolution(true);
-        parser.setLoadExternalDTD(false);
-        parser.setSecurityManager(&securityManager);
+        ExternalResourceBlocker resolver;
+        XMLDocumentParser parser(securityManager, resolver);
         parser.setErrorHandler(&errReporter);
         parser.parse(source);
 
@@ -343,12 +434,20 @@ std::unique_ptr<Base::XMLElement> parseXMLSource(const InputSource& source)
 
 namespace Base
 {
+std::string_view XMLElement::localName() const
+{
+    const auto colon = tag.find(':');
+    return std::string_view(tag).substr(colon == std::string::npos ? 0 : colon + 1);
+}
+
 std::unique_ptr<XMLElement> XMLElement::clone() const
 {
     auto result = std::make_unique<XMLElement>();
 
     result->tag = tag;
+    result->namespaceURI = namespaceURI;
     result->attrs = attrs;
+    result->attributeNamespaces = attributeNamespaces;
     result->content = content;
 
     result->children.reserve(children.size());
@@ -459,11 +558,7 @@ std::string SaveXMLToString(const XMLElement& xmlTree)
 {
     try {
         InitializeXML();
-        auto* impl = DOMImplementationRegistry::getDOMImplementation(fromUTF8("Core LS").c_str());
-        std::unique_ptr<DOMDocument, XMLRelease<DOMDocument>> document {
-            impl->createDocument(nullptr, fromUTF8(xmlTree.tag).c_str(), nullptr)
-        };
-        toDOMDocument(xmlTree, document->getDocumentElement());
+        const auto document = createDOMDocument(xmlTree);
         MemBufFormatTarget target;
         ::saveDocumentToTarget(document.get(), &target);
         return {reinterpret_cast<const char*>(target.getRawBuffer()), target.getLen()};
@@ -481,15 +576,7 @@ void SaveXMLToFile(const fs::path& path, const XMLElement& xmlTree)
     try {
         InitializeXML();
 
-        DOMImplementation* impl = DOMImplementationRegistry::getDOMImplementation(
-            fromUTF8("Core LS").c_str()
-        );
-        std::unique_ptr<DOMDocument, XMLRelease<DOMDocument>> doc {
-            impl->createDocument(nullptr, fromUTF8(xmlTree.tag).c_str(), nullptr)
-        };
-        DOMElement* root = doc->getDocumentElement();
-
-        ::toDOMDocument(xmlTree, root);
+        const auto doc = createDOMDocument(xmlTree);
 
 #ifdef FC_OS_WIN32
         std::wstring name = path.wstring();
@@ -520,15 +607,7 @@ std::optional<std::vector<std::string>> CheckXMLDocument(
     try {
         InitializeXML();
 
-        DOMImplementation* impl = DOMImplementationRegistry::getDOMImplementation(
-            fromUTF8("Core LS").c_str()
-        );
-        std::unique_ptr<DOMDocument, XMLRelease<DOMDocument>> doc {
-            impl->createDocument(nullptr, fromUTF8(xmlTree.tag).c_str(), nullptr)
-        };
-        DOMElement* root = doc->getDocumentElement();
-
-        ::toDOMDocument(xmlTree, root);
+        const auto doc = createDOMDocument(xmlTree);
 
         //
         // Plug in a format target to receive the resultant
@@ -551,21 +630,26 @@ std::optional<std::vector<std::string>> CheckXMLDocument(
             "Schema.xsd"
         );
 
-        XercesDOMParser parser;
+        DOMTreeErrorReporter errHandler;
+        SecurityManager security;
+        ExternalResourceBlocker resolver;
+        XMLDocumentParser parser(security, resolver);
+        parser.setErrorHandler(&errHandler);
+        // loadGrammar() uses a separate schema scanner, bypassing doctypeDecl().
+        // Check the supplied schema as XML first, before that scanner can process a DTD.
+        parser.parse(xsdFile);
+        if (parser.getErrorCount() > 0) {
+            return std::vector<std::string> {"Grammar file cannot be loaded"};
+        }
         Grammar* grammar = parser.loadGrammar(xsdFile, Grammar::SchemaGrammarType, true);
-        if (!grammar) {
+        if (!grammar || parser.getErrorCount() > 0) {
             return std::vector<std::string> {"Grammar file cannot be loaded"};
         }
 
-        parser.setExternalNoNamespaceSchemaLocation("Schema.xsd");
-        parser.cacheGrammarFromParse(true);
-        parser.setValidationScheme(XercesDOMParser::Val_Auto);
-        parser.setDoNamespaces(true);
+        parser.useCachedGrammarInParse(true);
+        parser.setLoadSchema(false);
+        parser.setValidationScheme(XercesDOMParser::Val_Always);
         parser.setDoSchema(true);
-        parser.setDisableDefaultEntityResolution(true);
-
-        DOMTreeErrorReporter errHandler;
-        parser.setErrorHandler(&errHandler);
         parser.parse(xmlFile);
 
         if (parser.getErrorCount() > 0) {
@@ -584,6 +668,9 @@ std::optional<std::vector<std::string>> CheckXMLDocument(
         };
     }
     catch (const DOMException& e) {
+        return std::vector<std::string> {toUTF8(e.getMessage())};
+    }
+    catch (const SAXException& e) {
         return std::vector<std::string> {toUTF8(e.getMessage())};
     }
     catch (const XMLBaseException& e) {
