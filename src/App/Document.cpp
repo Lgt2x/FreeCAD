@@ -2023,6 +2023,7 @@ bool Document::saveToFile(const char* filename) const
         Base::FileInfo tmp(fn);
         Base::ZipWriter writer(fn.c_str());
 
+        writer.setComment("FreeCAD Document");
         writer.setLevel(compression);
         writer.putNextEntry("Document.xml");
 

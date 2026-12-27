@@ -97,8 +97,8 @@
       </tr>
 
       <tr>
-         <th align = 'left' > <a href = 'https://www.libarchive.org' > libarchive </a> </th>
-         <td> <code> ${LibArchive_VERSION} </code> </td>
+         <th align = 'left' > <a href = 'https://github.com/zlib-ng/minizip-ng' > minizip-ng </a> </th>
+         <td> <code> ${minizip-ng_VERSION} </code> </td>
          <th colspan = '5' ></th>
          <th align = 'left' > <a href = 'https://zlib.net' > zlib </a> </th>
          <td> <code> ${ZLIB_VERSION_STRING} </code> </td>

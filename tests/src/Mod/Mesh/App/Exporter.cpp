@@ -5,10 +5,12 @@
 #include <Base/Interpreter.h>
 #include <App/Document.h>
 #include <App/Part.h>
+#include <Base/Tools.h>
 #include <src/App/InitApplication.h>
 #include <Mod/Mesh/App/Exporter.h>
 #include <Mod/Mesh/App/FeatureMeshSolid.h>
 #include <Mod/Mesh/App/Mesh.h>
+#include <Mod/Mesh/App/MeshFeature.h>
 #include <Mod/Mesh/App/Core/IO/Reader3MF.h>
 #include <Base/ZipArchive.h>
 #include <Base/Stream.h>
@@ -74,6 +76,69 @@ TEST_F(MeshArchiveExporterTest, ThreeMfStreamRoundTrip)
     const auto ids = reader.GetMeshIds();
     ASSERT_EQ(ids.size(), 1);
     EXPECT_EQ(reader.GetMesh(ids.front()).CountFacets(), 1);
+}
+
+TEST_F(MeshArchiveExporterTest, MainDocumentRoundTripPreservesEntryBytes)
+{
+    const std::string source = std::string(DATADIR) + "/tests/MainBinaryRoundTrip.FCStd";
+    const auto destination = directory.string() + "/MainBinaryRoundTrip.FCStd";
+    auto& app = App::GetApplication();
+    const auto verifyDocument = [&](const std::string& path, bool save) {
+        auto* document = app.openDocument(path.c_str());
+        ASSERT_NE(document, nullptr);
+        const std::string name = document->getName();
+        Base::ScopeGuard close([&app, name] { app.closeDocument(name.c_str()); });
+        const auto meshes = document->getObjectsOfType<Mesh::Feature>();
+        ASSERT_EQ(meshes.size(), 2);
+        EXPECT_EQ(meshes[0]->Mesh.getValue().countFacets(), 2);
+        EXPECT_EQ(meshes[1]->Mesh.getValue().countFacets(), 4);
+        const auto bounds = meshes[0]->Mesh.getValue().getBoundBox();
+        EXPECT_DOUBLE_EQ(bounds.MinX, -0.25);
+        EXPECT_DOUBLE_EQ(bounds.MaxX, 2.5);
+        EXPECT_DOUBLE_EQ(bounds.MaxY, 3.25);
+        EXPECT_EQ(meshes[1]->Placement.getValue().getPosition(), Base::Vector3d(10, -4, 2));
+        if (save) {
+            ASSERT_TRUE(document->saveCopy(destination.c_str()));
+        }
+    };
+    verifyDocument(source, true);
+    verifyDocument(destination, false);
+
+    // Only the build-version text is normalized. Every other XML byte,
+    // including timestamps and property-status bits, must match.
+    const auto normalizedXml = [](std::string content) {
+        const std::string attribute = " ProgramVersion=\"";
+        const auto start = content.find(attribute);
+        EXPECT_NE(start, std::string::npos);
+        if (start != std::string::npos) {
+            const auto value = start + attribute.size();
+            const auto end = content.find('"', value);
+            EXPECT_NE(end, std::string::npos);
+            if (end != std::string::npos) {
+                content.replace(value, end - value, "normalized");
+            }
+        }
+        return content;
+    };
+    Base::ZipArchive original(source);
+    Base::ZipArchive saved(destination);
+    ASSERT_EQ(saved.entries().size(), original.entries().size());
+    int binaries = 0;
+    for (const auto& entry : original.entries()) {
+        SCOPED_TRACE(entry.name);
+        ASSERT_TRUE(saved.hasEntry(entry.name));
+        const auto before = original.readEntry(entry.name);
+        const auto after = saved.readEntry(entry.name);
+        if (entry.name == "Document.xml") {
+            EXPECT_EQ(normalizedXml(after), normalizedXml(before));
+        }
+        else {
+            EXPECT_NE(before.find('\0'), std::string::npos);
+            EXPECT_EQ(after, before);
+            ++binaries;
+        }
+    }
+    EXPECT_EQ(binaries, 2);
 }
 
 TEST_F(MeshArchiveExporterTest, ImportsThreeMfCompressionFlagsAndDataDescriptorsDirectly)

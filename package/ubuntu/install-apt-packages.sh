@@ -66,7 +66,7 @@ packages=(
   libx11-dev
   libxerces-c-dev
   libyaml-cpp-dev
-  libarchive-dev
+  libminizip-ng-dev
   netgen
   netgen-headers
   ninja-build

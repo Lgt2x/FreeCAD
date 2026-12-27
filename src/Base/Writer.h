@@ -233,6 +233,10 @@ public:
         return ZipStream.entryStream();
     }
 
+    void setComment(const char* comment)
+    {
+        ZipStream.setComment(comment);
+    }
     void setLevel(int level)
     {
         ZipStream.setCompressionLevel(level);

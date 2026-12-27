@@ -740,6 +740,7 @@ std::string ProjectFile::replaceInputFile(const std::string& name, std::istream&
     // standard compression
     const int compressionLevel = 6;
     Base::ZipArchive outZip(fn, Base::ZipArchive::Mode::Create);
+    outZip.setComment("FreeCAD Document");
     outZip.setCompressionLevel(compressionLevel);
 
     // open the original zip file
@@ -772,6 +773,7 @@ std::string ProjectFile::replaceInputFiles(const std::map<std::string, std::istr
     // standard compression
     const int compressionLevel = 6;
     Base::ZipArchive outZip(fn, Base::ZipArchive::Mode::Create);
+    outZip.setComment("FreeCAD Document");
     outZip.setCompressionLevel(compressionLevel);
 
     // open the original zip file
@@ -808,6 +810,7 @@ std::string ProjectFile::replacePropertyFiles(const std::map<std::string, App::P
         // standard compression
         const int compressionLevel = 6;
         Base::ZipWriter writer(fn.c_str());
+        writer.setComment("FreeCAD Document");
         writer.setLevel(compressionLevel);
 
         // open the original zip file

@@ -5,22 +5,23 @@
 
 #include <algorithm>
 #include <array>
-#include <cerrno>
-#include <cstddef>
-#include <cstdio>
+#include <ctime>
 #include <istream>
 #include <limits>
-#include <locale.h>
 #include <new>
-#include <optional>
 #include <ostream>
 #include <set>
 #include <sstream>
+#include <type_traits>
+#include <unordered_map>
 #include <utility>
 
 #include <QSaveFile>
-#include <archive.h>
-#include <archive_entry.h>
+#include <QString>
+#include <mz.h>
+#include <mz_strm.h>
+#include <mz_zip.h>
+#include <unicode/ucnv.h>
 
 #include "Exception.h"
 #include "Stream.h"
@@ -29,94 +30,13 @@ namespace Base
 {
 namespace
 {
-struct ReadDeleter
+void check(int32_t status, std::string_view operation)
 {
-    void operator()(archive* handle) const
-    {
-        archive_read_free(handle);
-    }
-};
-
-struct WriteDeleter
-{
-    void operator()(archive* handle) const
-    {
-        // Destruction must not finish an archive or write to a borrowed stream.
-        archive_write_fail(handle);
-        archive_write_free(handle);
-    }
-};
-
-using ReadArchive = std::unique_ptr<archive, ReadDeleter>;
-using WriteArchive = std::unique_ptr<archive, WriteDeleter>;
-using ArchiveEntry = std::unique_ptr<archive_entry, decltype(&archive_entry_free)>;
-
-// Libarchive converts names through LC_CTYPE even when using its UTF-8 entry API.
-// Use a thread-local locale: changing the process locale would affect other serializers.
-class Utf8Locale
-{
-public:
-    Utf8Locale()
-    {
-#ifdef _WIN32
-        previous = setlocale(LC_CTYPE, nullptr);
-        threading = _configthreadlocale(_ENABLE_PER_THREAD_LOCALE);
-        if (!setlocale(LC_CTYPE, ".UTF8")) {
-            _configthreadlocale(threading);
-            throw FileException("Cannot enable UTF-8 ZIP entry names");
-        }
-#else
-        previous = uselocale(nullptr);
-        current = duplocale(previous);
-        if (!current) {
-            throw FileException("Cannot preserve ZIP thread locale");
-        }
-        const auto updated = newlocale(
-            LC_CTYPE_MASK,
-# ifdef __APPLE__
-            "en_US.UTF-8",
-# else
-            "C.UTF-8",
-# endif
-            current
+    if (status != MZ_OK) {
+        throw FileException(
+            std::string(operation) + " (minizip-ng error " + std::to_string(status) + ")"
         );
-        if (!updated) {
-            freelocale(current);
-            throw FileException("Cannot enable UTF-8 ZIP entry names");
-        }
-        current = updated;
-        uselocale(current);
-#endif
     }
-
-    ~Utf8Locale()
-    {
-#ifdef _WIN32
-        setlocale(LC_CTYPE, previous.c_str());
-        _configthreadlocale(threading);
-#else
-        uselocale(previous);
-        freelocale(current);
-#endif
-    }
-
-    Utf8Locale(const Utf8Locale&) = delete;
-    Utf8Locale& operator=(const Utf8Locale&) = delete;
-
-private:
-#ifdef _WIN32
-    std::string previous;
-    int threading;
-#else
-    locale_t previous;
-    locale_t current;
-#endif
-};
-
-[[noreturn]] void fail(archive* handle, const std::string& operation)
-{
-    const char* error = archive_error_string(handle);
-    throw FileException(operation + (error ? ": " + std::string(error) : ""));
 }
 
 void checkName(const std::string& name)
@@ -126,15 +46,30 @@ void checkName(const std::string& name)
     }
 }
 
-void checkCompressionLevel(int level)
+std::string entryName(const mz_zip_file& entry)
 {
-    if (level < -1 || level > 9) {
-        throw ValueError("ZIP compression level must be between -1 and 9");
+    std::string name(entry.filename, entry.filename_size);
+    if (name.empty() || name.find('\0') != std::string::npos) {
+        throw FileException("Invalid ZIP entry name");
     }
+    // Older FreeCAD writers used UTF-8 without its flag. Otherwise ZIP defaults
+    // to CP437; expose both encodings as UTF-8 without changing the thread locale.
+    if (!(entry.flag & MZ_ZIP_FLAG_UTF8)
+        && QString::fromUtf8(name.data(), name.size()).toUtf8().toStdString() != name) {
+        std::string utf8(name.size() * 3, '\0');
+        UErrorCode status = U_ZERO_ERROR;
+        const auto size
+            = ucnv_convert("UTF-8", "ibm-437", utf8.data(), utf8.size(), name.data(), name.size(), &status);
+        if (U_FAILURE(status)) {
+            throw FileException("Cannot decode ZIP entry name");
+        }
+        utf8.resize(size);
+        return utf8;
+    }
+    return name;
 }
 
-// Each reader has its own cursor and buffer. The underlying seekable stream can be shared,
-// allowing entry streams to outlive their archive and to be read interleaved.
+// Entry readers share the input's lifetime, but keep independent logical cursors.
 struct Input
 {
     explicit Input(const std::string& path)
@@ -168,22 +103,6 @@ struct Input
             }
             start = static_cast<std::streamoff>(startOffset);
             size = length - start - static_cast<std::streamoff>(endOffset);
-            // An empty ZIP consists only of its EOCD and optional comment.
-            if (size >= 22 && size <= 22 + 65535) {
-                std::array<char, 22> header;
-                stream.seekg(start, std::ios::beg);
-                stream.read(header.data(), header.size());
-                if (!stream) {
-                    throw FileException("Cannot read ZIP input stream");
-                }
-                const auto commentSize = static_cast<unsigned char>(header[20])
-                    + (static_cast<unsigned char>(header[21]) << 8);
-                emptyArchive = std::equal(header.begin(), header.begin() + 4, "PK\005\006")
-                    && std::all_of(header.begin() + 4,
-                                   header.begin() + 20,
-                                   [](char c) { return c == 0; })
-                    && size == 22 + commentSize;
-            }
         }
         catch (const std::ios_base::failure&) {
             throw FileException("Cannot seek ZIP input stream");
@@ -194,136 +113,217 @@ struct Input
     std::istream& stream;
     std::streamoff start {0};
     std::streamoff size {0};
-    bool emptyArchive {false};
+    std::streamoff cursor {-1};
 };
 
-class Reader
+// The first member is minizip-ng's public stream interface. No C++ exception may
+// escape a callback; latch errors because some library cleanup calls ignore them.
+struct Stream
 {
-public:
-    explicit Reader(std::shared_ptr<Input> input)
-        : input(std::move(input))
-        , handle(archive_read_new())
+    template<typename Function>
+    static int32_t invoke(void* context, int32_t error, Function function) noexcept
     {
-        const Utf8Locale locale;
-        if (!handle) {
-            throw std::bad_alloc();
+        auto& self = *static_cast<Stream*>(context);
+        if (!self.active || self.status != MZ_OK) {
+            return error;
         }
-        // Libarchive 3.8.9 misses an EOCD at offset zero in its seekable ZIP bidder.
-        // Enable the streaming fallback only for a verified empty archive; other
-        // inputs must have a valid central directory rather than falling back on local headers.
-        const auto status = this->input->emptyArchive
-            ? archive_read_support_format_zip(handle.get())
-            : archive_read_support_format_zip_seekable(handle.get());
-        if (status != ARCHIVE_OK
-            || archive_read_set_format_option(handle.get(), "zip", "mac-ext", nullptr) != ARCHIVE_OK
-            || archive_read_set_seek_callback(handle.get(), seek) != ARCHIVE_OK
-            || archive_read_open2(handle.get(), this, nullptr, read, skip, nullptr) != ARCHIVE_OK) {
-            fail(handle.get(), "Cannot open ZIP archive");
-        }
-    }
-
-    archive_entry* next()
-    {
-        const Utf8Locale locale;
-        archive_entry* entry = nullptr;
-        const auto status = archive_read_next_header(handle.get(), &entry);
-        if (status == ARCHIVE_EOF) {
-            return nullptr;
-        }
-        if (status != ARCHIVE_OK) {
-            fail(handle.get(), "Cannot read ZIP entry header");
-        }
-        return entry;
-    }
-
-    std::streamsize readData(char* data, std::size_t size)
-    {
-        const auto count = archive_read_data(handle.get(), data, size);
-        if (count < 0) {
-            fail(handle.get(), "Cannot read ZIP entry");
-        }
-        return static_cast<std::streamsize>(count);
-    }
-
-private:
-    static la_ssize_t read(archive* handle, void* context, const void** data) noexcept
-    {
-        auto& self = *static_cast<Reader*>(context);
         try {
-            const auto count = static_cast<std::streamsize>(
-                std::min<std::streamoff>(self.buffer.size(), self.input->size - self.position)
+            const auto result = function(self);
+            if (result < 0) {
+                self.status = result;
+            }
+            return result;
+        }
+        catch (...) {
+            if (self.input) {
+                self.input->cursor = -1;
+            }
+            self.status = error;
+            return error;
+        }
+    }
+
+    static mz_stream_vtbl callbacks;
+    mz_stream base {&callbacks, nullptr};
+    Input* input {nullptr};
+    QSaveFile* file {nullptr};
+    std::ostream* output {nullptr};
+    std::streamoff outputStart {0};
+    int64_t position {0};
+    int64_t length {0};
+    int32_t status {MZ_OK};
+    bool seekable {true};
+    bool active {true};
+};
+
+static_assert(std::is_standard_layout_v<Stream>);
+
+mz_stream_vtbl Stream::callbacks {
+    .open = nullptr,
+    .is_open = [](void* context) -> int32_t {
+        return static_cast<Stream*>(context)->active ? MZ_OK : MZ_OPEN_ERROR;
+    },
+    .read = [](void* context, void* data, int32_t size) -> int32_t {
+        return invoke(context, MZ_READ_ERROR, [=](Stream& self) -> int32_t {
+            if (!self.input || size < 0) {
+                return MZ_READ_ERROR;
+            }
+            const auto count = static_cast<int32_t>(
+                std::min<int64_t>(size, self.length - self.position)
             );
-            *data = self.buffer.data();
             if (count == 0) {
                 return 0;
             }
-            auto& stream = self.input->stream;
-            stream.clear();
-            stream.seekg(self.input->start + self.position, std::ios::beg);
-            stream.read(self.buffer.data(), count);
-            if (!stream) {
-                archive_set_error(handle, EIO, "Cannot read ZIP input stream");
-                return -1;
+            auto& input = *self.input;
+            const auto offset = input.start + self.position;
+            if (input.cursor != offset) {
+                input.stream.clear();
+                input.stream.seekg(offset, std::ios::beg);
+            }
+            input.stream.read(static_cast<char*>(data), count);
+            if (!input.stream) {
+                input.cursor = -1;
+                return MZ_READ_ERROR;
             }
             self.position += count;
+            input.cursor = offset + count;
             return count;
-        }
-        catch (...) {
-            archive_set_error(handle, EIO, "Cannot read ZIP input stream");
-            return -1;
-        }
-    }
+        });
+    },
+    .write = [](void* context, const void* data, int32_t size) -> int32_t {
+        return invoke(context, MZ_WRITE_ERROR, [=](Stream& self) -> int32_t {
+            if (size < 0 || self.position > std::numeric_limits<int64_t>::max() - size) {
+                return MZ_WRITE_ERROR;
+            }
+            if (self.file) {
+                if (self.file->write(static_cast<const char*>(data), size) != size) {
+                    return MZ_WRITE_ERROR;
+                }
+            }
+            else if (self.output) {
+                self.output->write(static_cast<const char*>(data), size);
+                if (!*self.output) {
+                    return MZ_WRITE_ERROR;
+                }
+            }
+            else {
+                return MZ_WRITE_ERROR;
+            }
+            self.position += size;
+            self.length = std::max(self.length, self.position);
+            return size;
+        });
+    },
+    .tell = [](void* context) -> int64_t {
+        const auto& self = *static_cast<Stream*>(context);
+        return self.active && self.status == MZ_OK ? self.position : MZ_TELL_ERROR;
+    },
+    .seek = [](void* context, int64_t offset, int32_t origin) -> int32_t {
+        return invoke(context, MZ_SEEK_ERROR, [=](Stream& self) -> int32_t {
+            int64_t base = 0;
+            switch (origin) {
+                case MZ_SEEK_SET:
+                    break;
+                case MZ_SEEK_CUR:
+                    base = self.position;
+                    break;
+                case MZ_SEEK_END:
+                    base = self.length;
+                    break;
+                default:
+                    return MZ_SEEK_ERROR;
+            }
+            if (offset < -base || offset > self.length - base) {
+                return MZ_SEEK_ERROR;
+            }
+            const auto position = base + offset;
+            if (position == self.position) {
+                return MZ_OK;
+            }
+            if (self.file) {
+                if (!self.file->seek(position)) {
+                    return MZ_SEEK_ERROR;
+                }
+            }
+            else if (self.output) {
+                if (!self.seekable) {
+                    return MZ_SEEK_ERROR;
+                }
+                self.output->seekp(self.outputStart + position, std::ios::beg);
+                if (!*self.output) {
+                    return MZ_SEEK_ERROR;
+                }
+            }
+            self.position = position;
+            return MZ_OK;
+        });
+    },
+    .close = nullptr,
+    .error = [](void* context) -> int32_t { return static_cast<Stream*>(context)->status; },
+    .create = nullptr,
+    .destroy = nullptr,
+    .get_prop_int64 = nullptr,
+    .set_prop_int64 = nullptr,
+};
 
-    static la_int64_t skip(archive*, void* context, la_int64_t offset) noexcept
+class Archive
+{
+public:
+    Archive()
+        : handle(mz_zip_create())
     {
-        auto& self = *static_cast<Reader*>(context);
-        const auto count = std::clamp<la_int64_t>(offset, 0, self.input->size - self.position);
-        self.position += count;
-        return count;
+        if (!handle) {
+            throw std::bad_alloc();
+        }
     }
 
-    static la_int64_t seek(archive* handle, void* context, la_int64_t offset, int whence) noexcept
+    ~Archive()
     {
-        auto& self = *static_cast<Reader*>(context);
-        la_int64_t base = 0;
-        switch (whence) {
-            case SEEK_SET:
-                break;
-            case SEEK_CUR:
-                base = self.position;
-                break;
-            case SEEK_END:
-                base = self.input->size;
-                break;
-            default:
-                archive_set_error(handle, EINVAL, "Invalid ZIP seek origin");
-                return ARCHIVE_FATAL;
+        // Free compressors and metadata without finishing a discarded archive
+        // or accessing a borrowed output stream during destruction.
+        stream.active = false;
+        if (opened) {
+            mz_zip_close(handle);
         }
-        if (offset < -base || offset > self.input->size - base) {
-            archive_set_error(handle, EINVAL, "ZIP seek outside input stream");
-            return ARCHIVE_FATAL;
-        }
-        self.position = base + offset;
-        return self.position;
+        mz_zip_delete(&handle);
     }
 
-    std::shared_ptr<Input> input;
-    std::streamoff position {0};
-    std::array<char, 65536> buffer;
-    ReadArchive handle;
+    Archive(const Archive&) = delete;
+    Archive& operator=(const Archive&) = delete;
+
+    void open(int32_t mode)
+    {
+        opened = true;
+        check(mz_zip_open(handle, &stream, mode), "Cannot open ZIP archive");
+    }
+
+    void close()
+    {
+        const auto status = mz_zip_close(handle);
+        opened = false;
+        check(status, "Cannot close ZIP archive");
+        check(stream.status, "Cannot write ZIP output");
+    }
+
+    Stream stream;
+    void* handle;
+
+private:
+    bool opened {false};
 };
 
 class EntryBuffer: public std::streambuf
 {
 public:
-    EntryBuffer(std::shared_ptr<Input> input, std::size_t index)
-        : reader(std::move(input))
+    EntryBuffer(std::shared_ptr<Input> input, int64_t position, std::uint64_t size)
+        : input(std::move(input))
+        , remaining(size)
     {
-        for (std::size_t i = 0; i <= index; ++i) {
-            if (!reader.next()) {
-                throw FileException("Cannot locate ZIP entry");
-            }
-        }
+        archive.stream.length = this->input->size;
+        archive.stream.input = this->input.get();
+        archive.open(MZ_OPEN_MODE_READ);
+        check(mz_zip_goto_entry(archive.handle, position), "Cannot locate ZIP entry");
+        check(mz_zip_entry_read_open(archive.handle, 0, nullptr), "Cannot open ZIP entry");
     }
 
 protected:
@@ -332,8 +332,22 @@ protected:
         if (gptr() != egptr()) {
             return traits_type::to_int_type(*gptr());
         }
-        const auto count = reader.readData(buffer.data(), buffer.size());
+        if (finished) {
+            return traits_type::eof();
+        }
+        const auto count = mz_zip_entry_read(archive.handle, buffer.data(), buffer.size());
+        if (count < 0 || static_cast<std::uint64_t>(count) > remaining) {
+            check(count < 0 ? count : MZ_DATA_ERROR, "Cannot read ZIP entry");
+        }
+        remaining -= count;
+        if (remaining == 0) {
+            check(mz_zip_entry_close(archive.handle), "Cannot verify ZIP entry checksum");
+            finished = true;
+        }
         if (count == 0) {
+            if (remaining != 0) {
+                throw FileException("Truncated ZIP entry");
+            }
             return traits_type::eof();
         }
         setg(buffer.data(), buffer.data(), buffer.data() + count);
@@ -341,16 +355,19 @@ protected:
     }
 
 private:
-    Reader reader;
+    std::shared_ptr<Input> input;
+    Archive archive;
+    std::uint64_t remaining;
+    bool finished {false};
     std::array<char, 65536> buffer;
 };
 
 class EntryStream: public std::istream
 {
 public:
-    EntryStream(std::shared_ptr<Input> input, std::size_t index)
+    EntryStream(std::shared_ptr<Input> input, int64_t position, std::uint64_t size)
         : std::istream(nullptr)
-        , buffer(std::move(input), index)
+        , buffer(std::move(input), position, size)
     {
         rdbuf(&buffer);
         exceptions(std::ios::badbit);
@@ -363,50 +380,41 @@ private:
 class OutputBuffer: public std::streambuf
 {
 public:
-    explicit OutputBuffer(archive* handle)
+    explicit OutputBuffer(void* handle)
         : handle(handle)
     {
         setp(buffer.data(), buffer.data() + buffer.size());
     }
 
+    std::uint64_t written {0};
+
 protected:
     int sync() override
     {
-        flush();
+        const auto size = static_cast<int32_t>(pptr() - pbase());
+        if (size != 0) {
+            const auto count = mz_zip_entry_write(handle, pbase(), size);
+            if (count != size) {
+                check(count < 0 ? count : MZ_WRITE_ERROR, "Cannot write ZIP entry");
+            }
+            written += size;
+            pbump(-size);
+        }
         return 0;
     }
 
     int_type overflow(int_type value) override
     {
-        flush();
-        if (traits_type::eq_int_type(value, traits_type::eof())) {
-            return traits_type::not_eof(value);
+        sync();
+        if (!traits_type::eq_int_type(value, traits_type::eof())) {
+            *pptr() = traits_type::to_char_type(value);
+            pbump(1);
         }
-        *pptr() = traits_type::to_char_type(value);
-        pbump(1);
-        return value;
+        return traits_type::not_eof(value);
     }
 
 private:
-    void flush()
-    {
-        const auto size = pptr() - pbase();
-        std::ptrdiff_t written = 0;
-        while (written < size) {
-            const auto count = archive_write_data(
-                handle,
-                pbase() + written,
-                static_cast<std::size_t>(size - written)
-            );
-            if (count <= 0) {
-                fail(handle, "Cannot write ZIP entry");
-            }
-            written += count;
-        }
-        pbump(-static_cast<int>(size));
-    }
-
-    archive* handle;
+    void* handle;
     std::array<char, 65536> buffer;
 };
 }  // namespace
@@ -417,26 +425,35 @@ public:
     explicit Impl(std::shared_ptr<Input> input)
         : input(std::move(input))
     {
-        const Utf8Locale locale;
-        Reader reader(this->input);
-        while (auto* entry = reader.next()) {
-            const char* name = archive_entry_pathname_utf8(entry);
-            if (!name || !archive_entry_size_is_set(entry) || archive_entry_size(entry) < 0) {
+        Archive archive;
+        archive.stream.input = this->input.get();
+        archive.stream.length = this->input->size;
+        archive.open(MZ_OPEN_MODE_READ);
+        auto status = mz_zip_goto_first_entry(archive.handle);
+        while (status == MZ_OK) {
+            mz_zip_file* entry = nullptr;
+            check(mz_zip_entry_get_info(archive.handle, &entry), "Cannot read ZIP entry header");
+            if (!entry->filename || entry->uncompressed_size < 0) {
                 throw FileException("Invalid ZIP entry metadata");
             }
-            const std::string entryName(name);
+            const auto name = entryName(*entry);
+            indices.emplace(name, entryList.size());
             entryList.push_back(
-                {.name = entryName,
-                 .size = static_cast<std::uint64_t>(archive_entry_size(entry)),
-                 .isDirectory = !entryName.empty() && entryName.back() == '/'}
+                {.name = name,
+                 .size = static_cast<std::uint64_t>(entry->uncompressed_size),
+                 .isDirectory = name.back() == '/'}
             );
+            positions.push_back(mz_zip_get_entry(archive.handle));
+            status = mz_zip_goto_next_entry(archive.handle);
+        }
+        if (status != MZ_END_OF_LIST) {
+            check(status, "Cannot read ZIP directory");
         }
     }
 
     explicit Impl(const std::string& path)
         : file(std::make_unique<QSaveFile>(QString::fromUtf8(path.c_str())))
     {
-        // Do not fall back to overwriting the destination if a temporary archive cannot be made.
         file->setDirectWriteFallback(false);
         if (!file->open(QIODevice::WriteOnly)) {
             throw FileException("Cannot create ZIP archive", path);
@@ -452,18 +469,28 @@ public:
 
     void initializeWriter()
     {
-        const Utf8Locale locale;
-        writer.reset(archive_write_new());
-        if (!writer) {
-            throw std::bad_alloc();
+        writer = std::make_unique<Archive>();
+        auto& stream = writer->stream;
+        stream.file = file.get();
+        stream.output = output;
+        if (output) {
+            if (!*output || !output->rdbuf()) {
+                throw FileException("Cannot write ZIP output stream");
+            }
+            const auto position = output->rdbuf()->pubseekoff(0, std::ios::cur, std::ios::out);
+            stream.seekable = position != std::ostream::pos_type(-1);
+            if (stream.seekable) {
+                stream.outputStart = static_cast<std::streamoff>(position);
+            }
         }
-        if (archive_write_set_format_zip(writer.get()) != ARCHIVE_OK
-            || archive_write_set_bytes_per_block(writer.get(), 0) != ARCHIVE_OK
-            || archive_write_set_format_option(writer.get(), "zip", "hdrcharset", "UTF-8")
-                != ARCHIVE_OK) {
-            fail(writer.get(), "Cannot create ZIP writer");
-        }
-        buffer = std::make_unique<OutputBuffer>(writer.get());
+        writer->open(MZ_OPEN_MODE_WRITE | MZ_OPEN_MODE_CREATE);
+        // Old FreeCAD readers require sizes in local headers. Seekable outputs
+        // can backfill them; genuinely sequential outputs need data descriptors.
+        check(
+            mz_zip_set_data_descriptor(writer->handle, stream.seekable ? 0 : 1),
+            "Cannot configure ZIP entry headers"
+        );
+        buffer = std::make_unique<OutputBuffer>(writer->handle);
         entryOutput = std::make_unique<std::ostream>(buffer.get());
         entryOutput->exceptions(std::ios::badbit);
     }
@@ -491,43 +518,28 @@ public:
         }
     }
 
-    void openWriter()
+    void startEntry(const std::string& name, bool compress, std::uint64_t size = 0)
     {
-        if (!writerOpened) {
-            if (archive_write_open(writer.get(), this, nullptr, write, nullptr) != ARCHIVE_OK) {
-                fail(writer.get(), "Cannot open ZIP output");
-            }
-            writerOpened = true;
-        }
-    }
-
-    void startEntry(const std::string& name, bool compress, std::optional<std::uint64_t> size = {})
-    {
-        const Utf8Locale locale;
         if (names.contains(name)) {
             throw ValueError("ZIP entry has already been written: " + name);
         }
-        ArchiveEntry entry(archive_entry_new(), archive_entry_free);
-        if (!entry) {
-            throw std::bad_alloc();
+        if (name.size() > std::numeric_limits<std::uint16_t>::max()
+            || size > static_cast<std::uint64_t>(std::numeric_limits<int64_t>::max())) {
+            throw ValueError("ZIP entry name or size is too large");
         }
-        archive_entry_set_pathname_utf8(entry.get(), name.c_str());
-        archive_entry_set_filetype(entry.get(), name.back() == '/' ? AE_IFDIR : AE_IFREG);
-        archive_entry_set_perm(entry.get(), 0644);
-        if (size) {
-            if (*size > static_cast<std::uint64_t>(std::numeric_limits<la_int64_t>::max())) {
-                throw ValueError("ZIP entry is too large");
-            }
-            archive_entry_set_size(entry.get(), static_cast<la_int64_t>(*size));
-        }
-        openWriter();
-        const auto status = compress && compressionLevel != 0
-            ? archive_write_zip_set_compression_deflate(writer.get())
-            : archive_write_zip_set_compression_store(writer.get());
-        if (status != ARCHIVE_OK || archive_write_header(writer.get(), entry.get()) != ARCHIVE_OK) {
-            fail(writer.get(), "Cannot start ZIP entry '" + name + "'");
-        }
+        mz_zip_file entry {};
+        entry.filename = name.c_str();
+        entry.flag = MZ_ZIP_FLAG_UTF8;
+        entry.compression_method = compress && compressionLevel != 0 ? MZ_COMPRESS_METHOD_DEFLATE
+                                                                     : MZ_COMPRESS_METHOD_STORE;
+        entry.modified_date = std::time(nullptr);
+        entry.uncompressed_size = static_cast<int64_t>(size);
+        check(
+            mz_zip_entry_write_open(writer->handle, &entry, compressionLevel, 0, nullptr),
+            "Cannot start ZIP entry '" + name + "'"
+        );
         names.insert(name);
+        buffer->written = 0;
         entryOutput->clear();
         pendingEntry = true;
     }
@@ -535,13 +547,16 @@ public:
     std::size_t locate(const std::string& name, MatchPath match) const
     {
         checkName(name);
-        if (match != MatchPath::FullPath && match != MatchPath::FileName) {
+        if (match == MatchPath::FullPath) {
+            const auto entry = indices.find(name);
+            return entry == indices.end() ? entryList.size() : entry->second;
+        }
+        if (match != MatchPath::FileName) {
             throw ValueError("Invalid ZIP entry path matching mode");
         }
         for (std::size_t index = 0; index < entryList.size(); ++index) {
             const auto& candidate = entryList[index].name;
-            const auto offset = match == MatchPath::FileName ? candidate.find_last_of('/')
-                                                             : std::string::npos;
+            const auto offset = candidate.find_last_of('/');
             if (candidate.compare(offset == std::string::npos ? 0 : offset + 1, std::string::npos, name)
                 == 0) {
                 return index;
@@ -550,41 +565,17 @@ public:
         return entryList.size();
     }
 
-    static la_ssize_t write(archive* handle, void* context, const void* data, std::size_t size) noexcept
-    {
-        auto& self = *static_cast<Impl*>(context);
-        try {
-            if (self.file) {
-                const auto count
-                    = self.file->write(static_cast<const char*>(data), static_cast<qint64>(size));
-                if (count == static_cast<qint64>(size)) {
-                    return count;
-                }
-            }
-            else {
-                self.output->write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
-                if (*self.output) {
-                    return static_cast<la_ssize_t>(size);
-                }
-            }
-        }
-        catch (...) {
-            // C++ exceptions must not escape through libarchive's C callbacks.
-        }
-        archive_set_error(handle, EIO, "Cannot write ZIP output");
-        return -1;
-    }
-
     std::shared_ptr<Input> input;
     std::vector<Entry> entryList;
+    std::vector<int64_t> positions;
+    std::unordered_map<std::string, std::size_t> indices;
     std::unique_ptr<QSaveFile> file;
     std::ostream* output {nullptr};
-    WriteArchive writer;
+    std::unique_ptr<Archive> writer;
     std::unique_ptr<OutputBuffer> buffer;
     std::unique_ptr<std::ostream> entryOutput;
     std::set<std::string> names;
     bool pendingEntry {false};
-    bool writerOpened {false};
     int compressionLevel {-1};
     bool closed {false};
 };
@@ -637,7 +628,7 @@ std::unique_ptr<std::istream> ZipArchive::openEntry(const std::string& name, Mat
     if (index == impl->entryList.size()) {
         throw FileException("Cannot locate ZIP entry '" + name + "'");
     }
-    return std::make_unique<EntryStream>(impl->input, index);
+    return std::make_unique<EntryStream>(impl->input, impl->positions[index], impl->entryList[index].size);
 }
 
 void ZipArchive::readEntry(const std::string& name, std::ostream& output, MatchPath match) const
@@ -672,16 +663,23 @@ std::string ZipArchive::readEntry(const std::string& name, MatchPath match) cons
 void ZipArchive::setCompressionLevel(int level)
 {
     impl->requireWritable();
-    checkCompressionLevel(level);
-    if (impl->writerOpened) {
+    if (level < -1 || level > 9) {
+        throw ValueError("ZIP compression level must be between -1 and 9");
+    }
+    if (!impl->names.empty()) {
         throw RuntimeError("ZIP compression level must be set before writing entries");
     }
-    const auto value = std::to_string(level < 0 ? 6 : level);
-    if (archive_write_set_format_option(impl->writer.get(), "zip", "compression-level", value.c_str())
-        != ARCHIVE_OK) {
-        fail(impl->writer.get(), "Cannot set ZIP compression level");
-    }
     impl->compressionLevel = level;
+}
+
+void ZipArchive::setComment(const std::string& comment)
+{
+    impl->requireWritable();
+    if (comment.size() > std::numeric_limits<std::uint16_t>::max()
+        || comment.find('\0') != std::string::npos) {
+        throw ValueError("ZIP archive comments must fit in 65535 bytes and contain no NUL bytes");
+    }
+    check(mz_zip_set_comment(impl->writer->handle, comment.c_str()), "Cannot set ZIP archive comment");
 }
 
 void ZipArchive::addEntry(const std::string& name, std::string_view data, bool compress)
@@ -754,9 +752,26 @@ void ZipArchive::endEntry()
     if (!*impl->entryOutput) {
         throw FileException("Cannot finalize failed ZIP entry");
     }
-    if (archive_write_finish_entry(impl->writer.get()) != ARCHIVE_OK) {
-        fail(impl->writer.get(), "Cannot finalize ZIP entry");
+    if (impl->writer->stream.seekable) {
+        // The size is now known. Backfill ordinary ZIP32 sizes for small entries,
+        // rather than leaving ZIP64 sentinels that old FreeCAD readers cannot use.
+        mz_zip_file* entry = nullptr;
+        check(mz_zip_entry_get_info(impl->writer->handle, &entry), "Cannot finalize ZIP entry");
+        entry->uncompressed_size = static_cast<int64_t>(impl->buffer->written);
+        if (impl->buffer->written == 0) {
+            entry->zip64 = MZ_ZIP64_DISABLE;
+        }
+        // Zipios++ mistakes the deflate speed hint for a data descriptor.
+        // These advisory flags are unnecessary for decompression.
+        entry->flag &= ~(MZ_ZIP_FLAG_DEFLATE_FAST | MZ_ZIP_FLAG_DEFLATE_MAX);
+        auto& stream = impl->writer->stream;
+        const auto end = stream.position;
+        check(mz_stream_seek(&stream, entry->disk_offset + 6, MZ_SEEK_SET), "Cannot update ZIP flags");
+        check(mz_stream_write_uint16(&stream, entry->flag), "Cannot update ZIP flags");
+        check(mz_stream_seek(&stream, end, MZ_SEEK_SET), "Cannot restore ZIP output position");
     }
+    check(mz_zip_entry_close(impl->writer->handle), "Cannot finalize ZIP entry");
+    check(impl->writer->stream.status, "Cannot write ZIP output");
     impl->pendingEntry = false;
 }
 
@@ -772,10 +787,7 @@ void ZipArchive::close()
     }
     try {
         endEntry();
-        impl->openWriter();
-        if (archive_write_close(impl->writer.get()) != ARCHIVE_OK) {
-            fail(impl->writer.get(), "Cannot close ZIP archive");
-        }
+        impl->writer->close();
         impl->writer.reset();
         if (impl->file && !impl->file->commit()) {
             throw FileException("Cannot commit ZIP archive");

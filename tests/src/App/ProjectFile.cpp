@@ -197,6 +197,28 @@ TEST_F(ProjectFileTest, replacementPreservesFullEntryPaths)
     EXPECT_EQ(replaced.readEntry("Document.xml"), "<Document/>");
 }
 
+TEST_F(ProjectFileTest, replacementsHaveDocumentArchiveComment)
+{
+    tests::TempDirectory directory("ProjectReplacementComment");
+    const auto path = directory.string() + "/project.FCStd";
+    {
+        Base::ZipArchive archive(path, Base::ZipArchive::Mode::Create);
+        archive.addEntry("Document.xml", "<Document/>");
+        archive.addEntry("data", "payload");
+        archive.close();
+    }
+    App::ProjectFile project(path);
+    std::istringstream replacement("replacement");
+    for (const auto& replacedPath :
+         {project.replaceInputFile("data", replacement),
+          project.replaceInputFiles({}),
+          project.replacePropertyFiles({})}) {
+        Base::ifstream input {Base::FileInfo(replacedPath), std::ios::binary};
+        const std::string bytes(std::istreambuf_iterator<char>(input), {});
+        EXPECT_TRUE(bytes.ends_with("FreeCAD Document"));
+    }
+}
+
 TEST_F(ProjectFileTest, corruptEmbeddedFileIsNotSilentlyCopied)
 {
     tests::TempDirectory directory("CorruptProjectFile");

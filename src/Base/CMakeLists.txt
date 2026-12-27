@@ -420,7 +420,7 @@ if(FREECAD_USE_PCH)
 endif(FREECAD_USE_PCH)
 
 target_sources(FreeCADBase PRIVATE ${FreeCADBase_SRCS})
-target_link_libraries(FreeCADBase PUBLIC ${FreeCADBase_LIBS} PRIVATE LibArchive::LibArchive Qt6::Core)
+target_link_libraries(FreeCADBase PUBLIC ${FreeCADBase_LIBS} PRIVATE MINIZIP::minizip Qt6::Core)
 
 if (MSVC)
     target_compile_definitions(FreeCADBase PRIVATE WIN32_LEAN_AND_MEAN)

@@ -130,6 +130,7 @@ void writeCompressedRecoverySnapshot(const App::Document& doc, bool saveBinaryBr
         writer.setMode("BinaryBrep");
     }
 
+    writer.setComment("AutoRecovery file");
     writer.setLevel(1);  // Prefer lower latency over compression ratio for autosave.
     writeRecoverySnapshotContents(doc, writer);
     writer.close();

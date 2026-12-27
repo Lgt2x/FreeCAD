@@ -11,6 +11,7 @@
 #include "App/MergeDocuments.h"
 #include "App/StringHasher.h"
 #include "Base/Writer.h"
+#include <Base/Stream.h>
 #include <src/App/InitApplication.h>
 #include <src/TempDirectory.h>
 #include <Base/ZipArchive.h>
@@ -171,6 +172,16 @@ TEST_F(DocumentTest, RestoresDocumentAndEmbeddedDataWithReversedZipOrder)
         ASSERT_NE(found, restored.end());
         EXPECT_EQ(found->second.toString(), value.toString());
     }
+}
+
+TEST_F(DocumentTest, SavedDocumentHasArchiveComment)
+{
+    tests::TempDirectory directory("FcstdComment");
+    const auto path = directory.string() + "/document.FCStd";
+    ASSERT_TRUE(doc()->saveAs(path.c_str()));
+    Base::ifstream input {Base::FileInfo(path), std::ios::binary};
+    const std::string bytes(std::istreambuf_iterator<char>(input), {});
+    EXPECT_TRUE(bytes.ends_with("FreeCAD Document"));
 }
 
 // NOLINTEND(readability-magic-numbers)

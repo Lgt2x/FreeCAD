@@ -156,6 +156,38 @@ TEST_F(ZipArchiveTest, ReadsEmptyArchiveWithComment)
     }
 }
 
+TEST_F(ZipArchiveTest, WritesArchiveComments)
+{
+    for (const bool withEntry : {false, true}) {
+        for (const auto& comment :
+             {std::string(), std::string("FreeCAD Document"), std::string(65535, 'x')}) {
+            SCOPED_TRACE(::testing::Message() << "entry=" << withEntry << " size=" << comment.size());
+            {
+                ZipArchive archive(path, ZipArchive::Mode::Create);
+                archive.setComment("replaced comment");
+                if (withEntry) {
+                    archive.addEntry("data", "payload");
+                }
+                archive.setComment(comment);
+                EXPECT_THROW(archive.setComment(std::string(65536, 'x')), Base::ValueError);
+                EXPECT_THROW(archive.setComment(std::string("a\0b", 3)), Base::ValueError);
+                archive.close();
+                EXPECT_THROW(archive.setComment("closed"), Base::RuntimeError);
+            }
+            Base::ifstream input {Base::FileInfo(path), std::ios::binary};
+            const std::string data(std::istreambuf_iterator<char>(input), {});
+            ASSERT_GE(data.size(), 22 + comment.size());
+            const auto end = data.size() - 22 - comment.size();
+            EXPECT_EQ(tests::zipInteger(data, end, 4), 0x06054b50U);
+            EXPECT_EQ(tests::zipInteger(data, end + 20, 2), comment.size());
+            EXPECT_EQ(data.substr(end + 22), comment);
+            ZipArchive archive(path);
+            EXPECT_THROW(archive.setComment("read-only"), Base::RuntimeError);
+            EXPECT_EQ(archive.entries().size(), withEntry ? 1 : 0);
+        }
+    }
+}
+
 TEST_F(ZipArchiveTest, RejectsInvalidArchivesAndPaths)
 {
     EXPECT_THROW(ZipArchive {path}, Base::FileException);
@@ -274,6 +306,30 @@ TEST_F(ZipArchiveTest, ReadsSeekableStream)
     EXPECT_EQ(archive.readEntry("Document.xml"), "<Document/>");
     EXPECT_EQ(archive.readEntry("first/data.bin"), std::string("a\0b", 3));
     EXPECT_THROW(archive.addEntry("new", "data"), Base::RuntimeError);
+}
+
+TEST_F(ZipArchiveTest, ReadsLegacyEntryNameEncodings)
+{
+    auto legacy = streamArchive();
+    for (auto offset = legacy.find("first/data.bin"); offset != std::string::npos;
+         offset = legacy.find("first/data.bin", offset + 1)) {
+        legacy[offset] = '\x82';  // CP437: é
+    }
+    std::istringstream cp437(legacy);
+    EXPECT_EQ(ZipArchive(cp437).readEntry("\xc3\xa9irst/data.bin"), std::string("a\0b", 3));
+
+    std::ostringstream bytes;
+    {
+        ZipArchive output(bytes, ZipArchive::Mode::Create);
+        output.addEntry("\xc3\xa9.bin", "unflagged UTF-8");
+        output.close();
+    }
+    auto data = bytes.str();
+    const auto directory = tests::zipInteger(data, data.size() - 22 + 16, 4);
+    data[7] &= ~0x08;  // Clear the UTF-8 flag in both headers.
+    data[directory + 9] &= ~0x08;
+    std::istringstream utf8(data);
+    EXPECT_EQ(ZipArchive(utf8).readEntry("\xc3\xa9.bin"), "unflagged UTF-8");
 }
 
 TEST_F(ZipArchiveTest, ReadsEmbeddedStreamArchive)
@@ -439,6 +495,98 @@ TEST_F(ZipArchiveTest, WritesArchiveToOutputStream)
     EXPECT_EQ(archive.readEntry("first"), "first entry");
     EXPECT_EQ(archive.readEntry("large"), data);
     EXPECT_EQ(archive.readEntry("last"), "last entry");
+}
+
+TEST_F(ZipArchiveTest, WritesLegacyCompatibleLocalHeaders)
+{
+    for (const int level : {-1, 0, 1, 2, 3, 7, 9}) {
+        SCOPED_TRACE(level);
+        std::ostringstream bytes;
+        {
+            ZipArchive archive(bytes, ZipArchive::Mode::Create);
+            archive.setCompressionLevel(level);
+            archive.addEntry("buffered", "buffered payload");
+            archive.beginEntry("streamed") << "first" << std::endl << "second" << std::flush;
+            archive.beginEntry("empty");
+            archive.addEntry("empty-buffered", {});
+            archive.addEntry("directory/", {});
+            archive.close();
+        }
+        const auto data = bytes.str();
+        const auto end = data.rfind(std::string("PK\005\006", 4));
+        ASSERT_NE(end, std::string::npos);
+        const auto directory = tests::zipInteger(data, end + 16, 4);
+        std::size_t central = directory;
+        std::size_t local = 0;
+        for (int entry = 0; entry < 5; ++entry) {
+            ASSERT_EQ(tests::zipInteger(data, central, 4), 0x02014b50U);
+            ASSERT_EQ(tests::zipInteger(data, local, 4), 0x04034b50U);
+            EXPECT_EQ(tests::zipInteger(data, central + 42, 4), local);
+            EXPECT_EQ(tests::zipInteger(data, local + 6, 2) & 0x0eU, 0);
+            EXPECT_EQ(tests::zipInteger(data, central + 8, 2) & 0x0eU, 0);
+            // Legacy readers use these fields to advance to the next entry.
+            for (const auto offset : {0, 4, 8}) {
+                EXPECT_EQ(
+                    tests::zipInteger(data, local + 14 + offset, 4),
+                    tests::zipInteger(data, central + 16 + offset, 4)
+                );
+            }
+            local += 30 + tests::zipInteger(data, local + 26, 2)
+                + tests::zipInteger(data, local + 28, 2) + tests::zipInteger(data, central + 20, 4);
+            central += 46 + tests::zipInteger(data, central + 28, 2)
+                + tests::zipInteger(data, central + 30, 2) + tests::zipInteger(data, central + 32, 2);
+        }
+        EXPECT_EQ(local, directory);
+        std::istringstream input(data);
+        EXPECT_EQ(ZipArchive(input).readEntry("streamed"), "first\nsecond");
+    }
+}
+
+TEST_F(ZipArchiveTest, WritesArchiveAtCurrentOutputPosition)
+{
+    std::ostringstream bytes;
+    bytes << "prefix";
+    {
+        ZipArchive archive(bytes, ZipArchive::Mode::Create);
+        archive.beginEntry("data") << "payload";
+        archive.endEntry();
+        EXPECT_EQ(tests::zipInteger(bytes.str(), 6 + 22, 4), 7);
+        archive.close();
+    }
+    bytes << "suffix";
+    std::istringstream input(bytes.str());
+    EXPECT_EQ(ZipArchive(input, 6, 6).readEntry("data"), "payload");
+}
+
+TEST_F(ZipArchiveTest, OpensEntryWithoutScanningPrecedingHeaders)
+{
+    std::ostringstream bytes;
+    {
+        ZipArchive archive(bytes, ZipArchive::Mode::Create);
+        archive.addEntry("first", std::string(200000, 'x'), false);
+        archive.addEntry("last", "payload");
+        archive.close();
+    }
+    class GuardedBuffer: public std::stringbuf
+    {
+    public:
+        using std::stringbuf::stringbuf;
+        bool guard {false};
+
+    protected:
+        std::streamsize xsgetn(char* data, std::streamsize count) override
+        {
+            if (guard && pubseekoff(0, std::ios::cur, std::ios::in) < 30) {
+                throw std::runtime_error("Preceding local header was scanned");
+            }
+            return std::stringbuf::xsgetn(data, count);
+        }
+    } buffer(bytes.str());
+    std::istream input(&buffer);
+    input.exceptions(std::ios::badbit);
+    ZipArchive archive(input);
+    buffer.guard = true;
+    EXPECT_EQ(archive.readEntry("last"), "payload");
 }
 
 TEST_F(ZipArchiveTest, DiscardsStreamedEntries)
@@ -608,8 +756,7 @@ TEST_F(ZipArchiveTest, EmptyEntriesHaveValidCompressedRepresentation)
     }
     Base::ifstream input {Base::FileInfo(path), std::ios::in | std::ios::binary};
     const std::string bytes(std::istreambuf_iterator<char>(input), {});
-    // Streaming writers put the authoritative sizes in the central directory, not necessarily
-    // in the local headers. Check that representation, including the unknown-size streamed entry.
+    // Check both entry APIs, including the initially unknown-size streamed entry.
     const auto end = bytes.rfind(std::string("PK\005\006", 4));
     ASSERT_NE(end, std::string::npos);
     std::size_t offset = tests::zipInteger(bytes, end + 16, 4);

@@ -24,6 +24,7 @@ TEST(ZipWriterTest, ExplicitCloseFinalizesAllEntries)
 {
     std::ostringstream output;
     Base::ZipWriter writer(output);
+    writer.setComment("FreeCAD Document");
     writer.setLevel(6);
     writer.putNextEntry("Document.xml");
     writer.Stream() << "<Document/>";
@@ -32,6 +33,7 @@ TEST(ZipWriterTest, ExplicitCloseFinalizesAllEntries)
     writer.writeFiles();
     writer.close();
 
+    EXPECT_TRUE(output.str().ends_with("FreeCAD Document"));
     std::istringstream input(output.str());
     Base::ZipArchive archive(input);
     EXPECT_EQ(archive.entries().size(), 2);

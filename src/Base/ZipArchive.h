@@ -63,6 +63,8 @@ public:
     explicit ZipArchive(std::istream& input, std::uint64_t startOffset = 0, std::uint64_t endOffset = 0);
     /// Create an archive on a borrowed output stream. Mode must be Create.
     /// Writes directly; the output must remain alive until close() or destruction.
+    /// Seekable outputs backfill local headers for legacy readers. Nonseekable outputs
+    /// use data descriptors and require a reader supporting that ZIP feature.
     ZipArchive(std::ostream& output, Mode mode);
     ~ZipArchive();
 
@@ -81,7 +83,7 @@ public:
      * The stream retains the archive resources, even after close(), discard(), or destruction
      * of this ZipArchive. Reading failures throw Base::FileException (badbit exceptions enabled).
      * Multiple entry streams may be read interleaved, but not concurrently.
-     * Each stream opens a separate reader and scans preceding entry headers.
+     * Each stream opens a separate reader at the indexed entry position.
      * Missing entries throw Base::FileException; use hasEntry() for optional entries.
      */
     std::unique_ptr<std::istream> openEntry(
@@ -101,6 +103,8 @@ public:
     /// Archive-wide compression level: -1 for default, 0 to store, 1..9 for deflate.
     /// Must be set before the first entry is written.
     void setCompressionLevel(int level);
+    /// Set the archive comment before close(). At most 65535 bytes, without NUL bytes.
+    void setComment(const std::string& comment);
 
     /**
      * Write an entry immediately. Names must be unique within the archive.
