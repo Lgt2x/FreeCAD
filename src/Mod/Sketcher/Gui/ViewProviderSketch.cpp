@@ -24,7 +24,9 @@
 #include <Inventor/SbBox3f.h>
 #include <Inventor/SbLine.h>
 #include <Inventor/SbTime.h>
+#include <Inventor/SoEventManager.h>
 #include <Inventor/SoPickedPoint.h>
+#include <Inventor/actions/SoHandleEventAction.h>
 #include <Inventor/actions/SoRayPickAction.h>
 #include <Inventor/actions/SoGetBoundingBoxAction.h>
 #include <Inventor/details/SoPointDetail.h>
@@ -1289,10 +1291,13 @@ bool ViewProviderSketch::mouseButtonPressed(int Button, bool pressed, const SbVe
 
                     // Double click events variables
                     float dci = (float)QApplication::doubleClickInterval() / 1000.0F;
+                    // Navigation may replay the second press on release; use its original time.
+                    const SbTime clickTime =
+                        viewer->getSoEventManager()->getHandleEventAction()->getEvent()->getTime();
 
                     if (done
                         && SbVec2f(cursorPos - DoubleClick::prvClickPos).length() < dblClickRadius
-                        && (SbTime::getTimeOfDay() - DoubleClick::prvClickTime).getValue() < dci) {
+                        && (clickTime - DoubleClick::prvClickTime).getValue() < dci) {
 
                         // Double Click Event Occurred
                         editDoubleClicked();
@@ -1307,7 +1312,7 @@ bool ViewProviderSketch::mouseButtonPressed(int Button, bool pressed, const SbVe
                         }
                     }
                     else {
-                        DoubleClick::prvClickTime = SbTime::getTimeOfDay();
+                        DoubleClick::prvClickTime = clickTime;
                         DoubleClick::prvClickPos = cursorPos;
                         DoubleClick::prvCursorPos = cursorPos;
                         DoubleClick::newCursorPos = cursorPos;
