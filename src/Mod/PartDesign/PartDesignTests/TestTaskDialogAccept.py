@@ -7,7 +7,7 @@ import unittest
 
 import FreeCAD
 import FreeCADGui
-from PySide import QtWidgets
+from PySide import QtGui, QtWidgets
 
 
 class RecomputeObserver:
@@ -117,3 +117,71 @@ class TestTaskDialogAccept(unittest.TestCase):
         self.assertNotIn(self.edited.Name, observer.names)
         self.assertAlmostEqual(self.edited.Length.Value, 20)
         self.assertHeight(self.edited, 25)
+
+
+class TestDressUpUndo(unittest.TestCase):
+    """Dress-up reference lists must follow document undo and redo."""
+
+    def setUp(self):
+        self.doc = FreeCAD.newDocument("TestDressUpUndo")
+        self.addCleanup(FreeCAD.closeDocument, self.doc.Name)
+        self.doc.UndoMode = 1
+        body = self.doc.addObject("PartDesign::Body", "Body")
+        self.box = body.newObject("PartDesign::AdditiveBox", "Box")
+        self.box.Length = self.box.Width = self.box.Height = 10
+        self.doc.recompute()
+        self.fillet = body.newObject("PartDesign::Fillet", "Fillet")
+        self.fillet.Base = (self.box, ["Edge1"])
+        self.fillet.Radius = 1
+        self.doc.recompute()
+        FreeCADGui.getDocument(self.doc.Name).setEdit(self.fillet.Name)
+        self.addCleanup(self.closeDialog)
+        QtWidgets.QApplication.processEvents()
+        self.references = FreeCADGui.getMainWindow().findChild(
+            QtWidgets.QListWidget, "listWidgetReferences"
+        )
+        self.assertIsNotNone(self.references)
+
+    def closeDialog(self):
+        if FreeCADGui.Control.activeDialog():
+            FreeCADGui.Control.activeTaskDialog().reject()
+
+    def assertReferences(self, expected):
+        self.assertEqual(
+            [self.references.item(i).text() for i in range(self.references.count())],
+            expected,
+        )
+        self.assertEqual(list(self.fillet.Base[1]), expected)
+
+    def testUndoRedoReferences(self):
+        self.assertReferences(["Edge1"])
+        select = FreeCADGui.getMainWindow().findChild(QtWidgets.QToolButton, "buttonRefSel")
+        self.assertIsNotNone(select)
+        select.setChecked(True)
+        self.doc.openTransaction("Add fillet edge")
+        FreeCADGui.Selection.addSelection(self.doc.Name, self.box.Name, "Edge2")
+        self.assertReferences(["Edge1", "Edge2"])
+        self.doc.commitTransaction()
+        self.doc.undo()
+        QtWidgets.QApplication.processEvents()
+        self.assertReferences(["Edge1"])
+        self.doc.redo()
+        QtWidgets.QApplication.processEvents()
+        self.assertReferences(["Edge1", "Edge2"])
+        self.doc.undo()
+        QtWidgets.QApplication.processEvents()
+        self.assertReferences(["Edge1"])
+
+        # A stale entry must not be used as an index into the current references.
+        self.references.addItem("Edge2")
+        self.references.setCurrentRow(1)
+        for action in self.references.actions():
+            if (
+                action.shortcut().matches(QtGui.QKeySequence(QtGui.QKeySequence.Delete))
+                == QtGui.QKeySequence.ExactMatch
+            ):
+                action.trigger()
+                break
+        else:
+            self.fail("Reference removal action not found")
+        self.assertReferences(["Edge1"])

@@ -23,6 +23,7 @@
  *                                                                         *
  ***************************************************************************/
 
+#include <algorithm>
 #include <string_view>
 
 #include <QAction>
@@ -469,14 +470,11 @@ void TaskDressUpParameters::deleteRef(QListWidget* widget)
     PartDesign::DressUp* pcDressUp = DressUpView->getObject<PartDesign::DressUp>();
     std::vector<std::string> refs = pcDressUp->Base.getSubValues();
 
-    // delete the selection backwards to assure the list index keeps valid for the deletion
     QSignalBlocker block(widget);
-    for (int i = selectedList.count() - 1; i > -1; i--) {
-        // the ref index is the same as the listWidgetReferences index
-        // so we can erase using the row number of the element to be deleted
-        int rowNumber = widget->row(selectedList.at(i));
-        refs.erase(refs.begin() + rowNumber);
-        widget->model()->removeRow(rowNumber);
+    for (auto* item : selectedList) {
+        // The list can be stale after an external property change.
+        std::erase(refs, item->text().toStdString());
+        delete widget->takeItem(widget->row(item));
     }
 
     updateFeature(pcDressUp, refs);
@@ -619,6 +617,7 @@ void TaskDressUpParameters::createAddAllEdgesAction(QListWidget* parentList)
 
 void TaskDressUpParameters::createDeleteAction(QListWidget* parentList)
 {
+    referenceList = parentList;
     // creates a context menu, a shortcut for it and connects it to a slot function
 
     deleteAction = new QAction(tr("Remove"), this);
@@ -629,6 +628,34 @@ void TaskDressUpParameters::createDeleteAction(QListWidget* parentList)
     parentList->addAction(deleteAction);
     parentList->setContextMenuPolicy(Qt::ActionsContextMenu);
     parentList->installEventFilter(this);
+}
+
+void TaskDressUpParameters::slotUndoDocument(const Gui::Document& doc)
+{
+    if (&doc == getGuiDocument()) {
+        refreshReferences();
+    }
+}
+
+void TaskDressUpParameters::slotRedoDocument(const Gui::Document& doc)
+{
+    if (&doc == getGuiDocument()) {
+        refreshReferences();
+    }
+}
+
+void TaskDressUpParameters::refreshReferences()
+{
+    auto* dressUp = getObject<PartDesign::DressUp>();
+    if (!dressUp || !referenceList) {
+        return;
+    }
+
+    QSignalBlocker block(referenceList);
+    referenceList->clear();
+    for (const auto& ref : dressUp->Base.getSubValues()) {
+        referenceList->addItem(QString::fromStdString(ref));
+    }
 }
 
 bool TaskDressUpParameters::event(QEvent* event)

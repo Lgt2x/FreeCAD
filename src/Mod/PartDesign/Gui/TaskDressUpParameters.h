@@ -124,6 +124,9 @@ protected:
     ViewProviderDressUp* getDressUpView() const;
 
 private:
+    void slotUndoDocument(const Gui::Document& doc) override;
+    void slotRedoDocument(const Gui::Document& doc) override;
+    void refreshReferences();
     void tryAddSelection(const std::string& doc, const std::string& obj, const std::string& sub);
     void setDressUpVisibility(bool visible);
 
@@ -148,6 +151,7 @@ protected:
     static QString startSelectionLabel();
 
 private:
+    QListWidget* referenceList {nullptr};
     Gui::WeakPtrT<ViewProviderDressUp> DressUpView;
 
     Gui::ViewProvider* previouslyShownViewProvider {nullptr};
