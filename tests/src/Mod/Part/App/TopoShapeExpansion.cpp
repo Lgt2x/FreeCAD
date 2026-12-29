@@ -22,10 +22,12 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepFeat_SplitShape.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepOffsetAPI_MakeEvolved.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -3486,6 +3488,82 @@ TEST_F(TopoShapeExpansionTest, makeElementOffset)
             "Vertex8;:G;OFS;:H1:7,F",
         }
     ));
+}
+
+TEST_F(TopoShapeExpansionTest, offsetFillOrientsBoundaryEdges)
+{
+    // The offset edge images have inconsistent orientations. Adding them with
+    // BRep_Builder produces a wire the loft compatibility check cannot traverse.
+    BRepBuilderAPI_MakePolygon polygon;
+    for (const auto& point : {
+             gp_Pnt(7, 0, 30),
+             gp_Pnt(10, 0, 30),
+             gp_Pnt(10, 0, 0),
+             gp_Pnt(7, 0, 0),
+             gp_Pnt(7, 0, 3),
+             gp_Pnt(0, 0, 8),
+             gp_Pnt(0, 0, 22),
+             gp_Pnt(7, 0, 27),
+         }) {
+        polygon.Add(point);
+    }
+    polygon.Close();
+    const TopoDS_Shape box
+        = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(polygon.Wire()).Face(), gp_Vec(0, -2, 0)).Shape();
+    BRepFilletAPI_MakeFillet fillet(box);
+    for (TopExp_Explorer it(box, TopAbs_EDGE); it.More(); it.Next()) {
+        const TopoDS_Edge edge = TopoDS::Edge(it.Current());
+        if (std::abs(getLength(edge) - 2) < Precision::Confusion()) {
+            fillet.Add(1.0, edge);
+        }
+    }
+    fillet.Build();
+    ASSERT_TRUE(fillet.IsDone());
+
+    BRep_Builder builder;
+    TopoDS_Shell shell;
+    builder.MakeShell(shell);
+    for (TopExp_Explorer it(fillet.Shape(), TopAbs_FACE); it.More(); it.Next()) {
+        const TopoDS_Face face = TopoDS::Face(it.Current());
+        const BRepAdaptor_Surface surface(face);
+        if (surface.GetType() == GeomAbs_Plane
+            && std::abs(surface.Plane().Location().Y() + 2) < Precision::Confusion()) {
+            continue;
+        }
+        builder.Add(shell, face);
+    }
+    const TopoShape source(shell);
+    ASSERT_TRUE(source.isValid());
+    ASSERT_EQ(source.countSubShapes(TopAbs_FACE), 17);
+
+    TopoShape result;
+    result.makeElementOffset(source, 0.7, 0.0001, false, false, 0, JoinType::intersection, FillType::noFill);
+    EXPECT_TRUE(result.isValid());
+    result.makeElementOffset(source, 0.7, 0.0001, false, false, 0, JoinType::intersection, FillType::fill);
+    EXPECT_TRUE(result.isValid());
+    EXPECT_EQ(result.countSubShapes(TopAbs_SOLID), 1);
+    EXPECT_GT(getVolume(result.getShape()), 0);
+    EXPECT_TRUE(boxesMatch(result.getBoundBox(), Base::BoundBox3d(-0.7, -2, -0.7, 10.7, 0.7, 30.7)));
+
+    const TopoShape legacyResult(source.makeOffsetShape(0.7, 0.0001, false, false, 0, 2, true));
+    EXPECT_TRUE(legacyResult.isValid());
+    EXPECT_EQ(legacyResult.countSubShapes(TopAbs_SOLID), 1);
+    EXPECT_NEAR(getVolume(legacyResult.getShape()), getVolume(result.getShape()), 1e-7);
+}
+
+TEST_F(TopoShapeExpansionTest, offsetFillConnectedBoundary)
+{
+    const TopoShape source(BRepBuilderAPI_MakeFace(gp_Pln(), 0, 10, 0, 20).Face());
+    TopoShape result;
+    result.makeElementOffset(source, 0.7, 0.0001, false, false, 0, JoinType::intersection, FillType::fill);
+    EXPECT_TRUE(result.isValid());
+    EXPECT_EQ(result.countSubShapes(TopAbs_SOLID), 1);
+    EXPECT_NEAR(getVolume(result.getShape()), 140, 1e-7);
+
+    const TopoShape legacyResult(source.makeOffsetShape(0.7, 0.0001, false, false, 0, 2, true));
+    EXPECT_TRUE(legacyResult.isValid());
+    EXPECT_EQ(legacyResult.countSubShapes(TopAbs_SOLID), 1);
+    EXPECT_NEAR(getVolume(legacyResult.getShape()), 140, 1e-7);
 }
 
 TEST_F(TopoShapeExpansionTest, makeElementOffsetFace)

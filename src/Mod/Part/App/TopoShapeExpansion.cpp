@@ -2536,7 +2536,6 @@ TopoShape& TopoShape::makeElementOffset(
         FC_THROWM(Base::CADKernelError, "no closed bounds");
     }
 
-    BRep_Builder builder;
     std::vector<TopoShape> shapes;
     for (int index = 1; index <= freeCheck.NbClosedFreeBounds(); ++index) {
         TopoShape originalWire(shape.Tag, shape.Hasher, freeCheck.ClosedFreeBound(index)->FreeBound());
@@ -2544,8 +2543,7 @@ TopoShape& TopoShape::makeElementOffset(
         const BRepAlgo_Image& img = mkOffset.MakeOffset().OffsetEdgesFromShapes();
 
         // build offset wire.
-        TopoDS_Wire offsetWire;
-        builder.MakeWire(offsetWire);
+        TopTools_ListOfShape offsetEdges;
         for (const auto& s : originalWire.getSubShapes(TopAbs_EDGE)) {
             if (!img.HasImage(s)) {
                 FC_THROWM(Base::CADKernelError, "no image for shape");
@@ -2567,7 +2565,24 @@ TopoShape& TopoShape::makeElementOffset(
                 stream << "wrong edge count: " << edgeCount << std::endl;
                 FC_THROWM(Base::CADKernelError, stream.str().c_str());
             }
-            builder.Add(offsetWire, mappedEdge);
+            offsetEdges.Append(mappedEdge);
+        }
+
+        // Edge images do not necessarily have consistent orientations. Let the
+        // wire builder orient them before OCC's loft compatibility check, which
+        // can loop forever when given a wire it cannot traverse completely.
+        BRepBuilderAPI_MakeWire wireMaker;
+        wireMaker.Add(offsetEdges);
+        if (!wireMaker.IsDone()) {
+            FC_THROWM(Base::CADKernelError, "Cannot build offset boundary wire");
+        }
+        TopoDS_Wire offsetWire = wireMaker.Wire();
+        int remainingEdges = offsetEdges.Extent();
+        for (BRepTools_WireExplorer it(offsetWire); it.More(); it.Next()) {
+            --remainingEdges;
+        }
+        if (remainingEdges != 0) {
+            FC_THROWM(Base::CADKernelError, "Offset boundary contains disconnected edges");
         }
         std::vector<TopoShape> wires;
         wires.push_back(originalWire);
